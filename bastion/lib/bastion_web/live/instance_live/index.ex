@@ -23,7 +23,7 @@ defmodule BastionWeb.InstanceLive.Index do
        page_title: "Франшизы",
        search: "",
        rollout: Rollout.state(),
-       managed_rollout: ManagedRollout.current(),
+       managed_rollout_open?: false,
        checking_images?: false,
        image_result: nil,
        create_form: new_create_form()
@@ -63,7 +63,19 @@ defmodule BastionWeb.InstanceLive.Index do
     {:noreply, assign(socket, rollout: Rollout.state())}
   end
 
-  def handle_event("managed_rollout", %{"managed_rollout" => attrs}, socket) do
+  def handle_event("open_managed_rollout", _params, socket),
+    do:
+      {:noreply,
+       assign(socket, managed_rollout_open?: true, managed_rollout: ManagedRollout.current())}
+
+  def handle_event("close_managed_rollout", _params, socket),
+    do: {:noreply, assign(socket, :managed_rollout_open?, false)}
+
+  def handle_event(
+        "managed_rollout",
+        %{"managed_rollout" => attrs},
+        %{assigns: %{managed_rollout_open?: true}} = socket
+      ) do
     ids = Map.get(attrs, "instance_ids", [])
 
     result =
@@ -86,6 +98,8 @@ defmodule BastionWeb.InstanceLive.Index do
         {:noreply, put_flash(socket, :error, "Не удалось запустить: #{inspect(reason)}")}
     end
   end
+
+  def handle_event("managed_rollout", _params, socket), do: {:noreply, socket}
 
   def handle_event("managed_rollout_resume", %{"id" => id}, socket) do
     case ManagedRollout.resume(id, socket.assigns.current_admin) do
@@ -150,6 +164,12 @@ defmodule BastionWeb.InstanceLive.Index do
 
   defp load(socket) do
     instances = Instances.list_instances()
+
+    managed_instances =
+      instances
+      |> Enum.filter(&(&1.transport == "node"))
+      |> Enum.sort_by(&String.downcase(&1.name))
+
     placements = Nodes.active_placements()
     query = socket.assigns.search |> String.trim() |> String.downcase()
 
@@ -172,7 +192,7 @@ defmodule BastionWeb.InstanceLive.Index do
       health: health,
       placements: placements,
       ready_nodes: Enum.filter(Nodes.list_nodes(), &(Nodes.ready?(&1) and not &1.maintenance)),
-      managed_instances: Enum.filter(instances, &(&1.transport == "node")),
+      managed_instances: managed_instances,
       managed_rollout: ManagedRollout.current()
     )
     |> stream(:instances, instances, reset: true, dom_id: &"instance-#{&1.id}")
@@ -263,8 +283,17 @@ defmodule BastionWeb.InstanceLive.Index do
             Всего {@instance_count}
           </p>
         </div>
-        <div :if={@instance_count > 0} class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-2">
           <button
+            id="managed-rollout-open"
+            type="button"
+            class="btn btn-outline btn-sm"
+            phx-click="open_managed_rollout"
+          >
+            Обновить управляемые франшизы
+          </button>
+          <button
+            :if={@instance_count > 0}
             id="check-images"
             type="button"
             class="btn btn-ghost btn-sm"
@@ -278,80 +307,99 @@ defmodule BastionWeb.InstanceLive.Index do
         </div>
       </div>
 
-      <section
-        id="managed-rollout"
-        class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3"
+      <div
+        :if={@managed_rollout_open?}
+        id="managed-rollout-dialog"
+        phx-hook="NodeWizard"
+        phx-window-keydown="close_managed_rollout"
+        phx-key="Escape"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="managed-rollout-title"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       >
-        <h2 class="text-lg font-semibold">Обновить управляемые франшизы</h2>
-        <.form
-          for={to_form(%{}, as: :managed_rollout)}
-          id="managed-rollout-form"
-          phx-submit="managed_rollout"
-          class="space-y-3"
-        >
-          <.input
-            name="managed_rollout[scope]"
-            type="select"
-            value="all"
-            label="Состав"
-            options={[{"Все", "all"}, {"Выбранные", "selected"}]}
-          />
-          <.input
-            name="managed_rollout[canary_id]"
-            type="select"
-            value=""
-            label="Контрольная франшиза"
-            options={Enum.map(@managed_instances, &{&1.name, &1.id})}
-            prompt="Выберите франшизу"
-            required
-          />
-          <div class="grid gap-2 sm:grid-cols-2">
-            <label :for={instance <- @managed_instances} class="flex items-center gap-2 text-sm">
-              <input
-                type="checkbox"
-                name="managed_rollout[instance_ids][]"
-                value={instance.id}
-                class="checkbox checkbox-sm"
-              />
-              {instance.name}
-            </label>
+        <section class="max-h-[calc(100dvh-2rem)] w-full max-w-xl space-y-4 overflow-y-auto rounded-xl border border-base-300 bg-base-100 p-5 shadow-xl sm:p-6">
+          <div class="flex items-start justify-between gap-4">
+            <h2 id="managed-rollout-title" class="text-lg font-semibold">
+              Обновить управляемые франшизы
+            </h2>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-label="Закрыть"
+              phx-click="close_managed_rollout"
+            >✕</button>
           </div>
-          <button
-            class="btn btn-primary btn-sm"
-            disabled={
-              @managed_instances == [] or (@managed_rollout && @managed_rollout.status == "running")
-            }
-          >Начать обновление</button>
-        </.form>
-        <div :if={@managed_rollout} id="managed-rollout-progress" class="text-sm space-y-2">
-          <p>
-            Релиз {@managed_rollout.version}. Состояние {@managed_rollout.status}. Завершено {Enum.count(
-              @managed_rollout.items,
-              &(&1.status == "ok")
-            )} из {length(@managed_rollout.items)}.
-          </p>
-          <p :if={@managed_rollout.paused_reason} class="text-warning">
-            {@managed_rollout.paused_reason}
-          </p>
-          <button
-            :if={@managed_rollout.status == "running"}
-            phx-click="managed_rollout_pause"
-            phx-value-id={@managed_rollout.id}
-            class="btn btn-ghost btn-sm"
-          >Приостановить выдачу следующих заданий</button>
-          <button
-            :if={@managed_rollout.status == "paused"}
-            phx-click="managed_rollout_resume"
-            phx-value-id={@managed_rollout.id}
-            class="btn btn-warning btn-sm"
-          >Продолжить очередь</button>
-          <ul class="space-y-1">
-            <li :for={item <- Enum.sort_by(@managed_rollout.items, & &1.position)}>
-              {item.instance.name} — {item.status}<span :if={item.error}>: {item.error}</span>
-            </li>
-          </ul>
-        </div>
-      </section>
+          <.form
+            for={to_form(%{}, as: :managed_rollout)}
+            id="managed-rollout-form"
+            phx-submit="managed_rollout"
+            class="space-y-3"
+          >
+            <.input
+              name="managed_rollout[scope]"
+              type="select"
+              value="all"
+              label="Состав"
+              options={[{"Все", "all"}, {"Выбранные", "selected"}]}
+            />
+            <.input
+              name="managed_rollout[canary_id]"
+              type="select"
+              value=""
+              label="Контрольная франшиза"
+              options={Enum.map(@managed_instances, &{&1.name, &1.id})}
+              prompt="Выберите франшизу"
+              required
+            />
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label :for={instance <- @managed_instances} class="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  name="managed_rollout[instance_ids][]"
+                  value={instance.id}
+                  class="checkbox checkbox-sm"
+                />
+                {instance.name}
+              </label>
+            </div>
+            <button
+              class="btn btn-primary btn-sm"
+              disabled={
+                @managed_instances == [] or (@managed_rollout && @managed_rollout.status == "running")
+              }
+            >Начать обновление</button>
+          </.form>
+          <div :if={@managed_rollout} id="managed-rollout-progress" class="text-sm space-y-2">
+            <p>
+              Релиз {@managed_rollout.version}. Состояние {@managed_rollout.status}. Завершено {Enum.count(
+                @managed_rollout.items,
+                &(&1.status == "ok")
+              )} из {length(@managed_rollout.items)}.
+            </p>
+            <p :if={@managed_rollout.paused_reason} class="text-warning">
+              {@managed_rollout.paused_reason}
+            </p>
+            <button
+              :if={@managed_rollout.status == "running"}
+              phx-click="managed_rollout_pause"
+              phx-value-id={@managed_rollout.id}
+              class="btn btn-ghost btn-sm"
+            >Приостановить выдачу следующих заданий</button>
+            <button
+              :if={@managed_rollout.status == "paused"}
+              phx-click="managed_rollout_resume"
+              phx-value-id={@managed_rollout.id}
+              class="btn btn-warning btn-sm"
+            >Продолжить очередь</button>
+            <ul class="space-y-1">
+              <li :for={item <- Enum.sort_by(@managed_rollout.items, & &1.position)}>
+                {item.instance.name} — {item.status}<span :if={item.error}>: {item.error}</span>
+              </li>
+            </ul>
+          </div>
+        </section>
+      </div>
 
       <form id="instance-search" phx-change="search" class="max-w-sm">
         <.input
