@@ -66,6 +66,12 @@ defmodule Bastion.ManagedInstancesTest do
     id = Ecto.UUID.generate()
     attrs = %{"instance_id" => id, "node_id" => node.id, "name" => "Cafe", "short_name" => "cafe"}
 
+    node = node |> Ecto.Changeset.change(maintenance: true) |> Repo.update!()
+    assert {:error, :node_not_ready} = ManagedInstances.create(attrs, "owner")
+    assert Nodes.operations_for(id) == []
+    assert Nodes.placement_for(id) == nil
+    node |> Ecto.Changeset.change(maintenance: false) |> Repo.update!()
+
     assert {:ok, %Operation{status: "waiting_external"} = operation, nil} =
              ManagedInstances.create(attrs, "owner")
 
@@ -88,6 +94,109 @@ defmodule Bastion.ManagedInstancesTest do
     operation |> Ecto.Changeset.change(status: "unknown") |> Repo.update!()
     assert {:ok, %Operation{id: ^same_id}} = ManagedInstances.retry_create(id)
     assert length(Nodes.operations_for(id)) == 1
+  end
+
+  test "creation preview shares normalization and reports short-name conflicts" do
+    assert {:error, :invalid_short_name} = ManagedInstances.validate_short_name("bad_name")
+    assert {:ok, "pizza-market"} = ManagedInstances.validate_short_name(" Pizza-Market ")
+    assert {:ok, _} = ManagedInstances.validate_short_name(String.duplicate("a", 57))
+
+    assert {:error, :invalid_short_name} =
+             ManagedInstances.validate_short_name(String.duplicate("a", 58))
+
+    assert {:ok, preview} =
+             ManagedInstances.preview(%{
+               "short_name" => " Pizza-Market ",
+               "site_hostname" => " Pizza.Example.COM. ",
+               "dns_mode" => "external"
+             })
+
+    assert preview.site_hostname == "pizza.example.com"
+    assert preview.api_hostname == "api-pizza-market.delivest.ru"
+    assert preview.media_hostname == "media-pizza-market.delivest.ru"
+    assert preview.dns_mode == "external"
+    assert preview.zone == nil
+
+    assert {:error, %{site_hostname: _}} =
+             ManagedInstances.preview(%{
+               "short_name" => "pizza-market",
+               "site_hostname" => "api-pizza-market.delivest.ru",
+               "dns_mode" => "external"
+             })
+
+    {:ok, _} =
+      Domains.create_domain(%{"hostname" => "taken.example.com", "dns_mode" => "external"})
+
+    assert {:error, %{site_hostname: _}} =
+             ManagedInstances.preview(%{
+               "short_name" => "pizza-market",
+               "site_hostname" => "taken.example.com",
+               "dns_mode" => "external"
+             })
+
+    assert {:error, %{zone: _}} =
+             ManagedInstances.preview(%{
+               "short_name" => "pizza-market",
+               "site_hostname" => "pizza.example.com",
+               "dns_mode" => "regru",
+               "zone" => "other.com"
+             })
+
+    node = ready_node("preview")
+
+    assert {:ok, operation, nil} =
+             ManagedInstances.create(
+               %{
+                 "instance_id" => Ecto.UUID.generate(),
+                 "node_id" => node.id,
+                 "name" => "Pizza",
+                 "short_name" => " Pizza-Market "
+               },
+               "owner"
+             )
+
+    assert {:error, :short_name_taken} = ManagedInstances.validate_short_name("pizza-market")
+    assert MapSet.member?(ManagedInstances.active_creation_instance_ids(), operation.instance_id)
+  end
+
+  test "same creation ID replays without catalog fetch or repeated TXT proof" do
+    node = ready_node("replay")
+    id = Ecto.UUID.generate()
+
+    attrs = %{
+      "instance_id" => id,
+      "node_id" => node.id,
+      "name" => "Cafe",
+      "short_name" => "cafe",
+      "site_hostname" => "cafe.example.com",
+      "dns_mode" => "external"
+    }
+
+    assert {:ok, operation, proof} = ManagedInstances.create(attrs, "owner")
+    assert is_binary(proof)
+
+    Req.Test.stub(Bastion.Http, fn conn -> Plug.Conn.send_resp(conn, 503, "unavailable") end)
+
+    assert {:ok, %Operation{id: same_id}, nil} = ManagedInstances.create(attrs, "owner")
+    assert same_id == operation.id
+
+    Repo.get!(Bastion.Instances.Instance, id)
+    |> Ecto.Changeset.change(name: "Renamed after creation")
+    |> Repo.update!()
+
+    assert {:ok, %Operation{id: ^same_id}, nil} = ManagedInstances.create(attrs, "owner")
+    assert length(Nodes.operations_for(id)) == 1
+    assert length(Domains.list_domains()) == 3
+    assert ManagedInstances.creation_operation(id, "owner").id == operation.id
+    assert ManagedInstances.creation_operation(id, "other") == nil
+
+    assert {:error, :already_registered} =
+             ManagedInstances.create(%{attrs | "name" => "Other"}, "owner")
+
+    assert {:error, :already_registered} = ManagedInstances.create(attrs, "other")
+
+    assert {:error, :already_registered} =
+             ManagedInstances.create(%{attrs | "node_id" => Ecto.UUID.generate()}, "owner")
   end
 
   test "existing domain and port cannot be reserved by a second franchise" do

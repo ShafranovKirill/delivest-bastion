@@ -1,14 +1,20 @@
 defmodule BastionWeb.OverviewLive do
   use BastionWeb, :live_view
 
-  alias Bastion.{Downtime, Fleet, Health, Instances, Nodes}
+  import BastionWeb.InstanceLive.OverviewComponents
+
+  alias Bastion.{Downtime, Fleet, FranchiseOverview, Instances, Nodes}
+  alias BastionWeb.Presence
+
+  @tick :timer.seconds(15)
 
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket) do
       Nodes.subscribe()
       Instances.subscribe()
-      :timer.send_interval(15_000, :refresh)
+      Phoenix.PubSub.subscribe(Bastion.PubSub, Presence.topic())
+      :timer.send_interval(@tick, :refresh)
     end
 
     {:ok, socket |> assign(page_title: "Обзор") |> load()}
@@ -17,20 +23,21 @@ defmodule BastionWeb.OverviewLive do
   @impl true
   def handle_info(:refresh, socket), do: {:noreply, load(socket)}
   def handle_info(:nodes_updated, socket), do: {:noreply, load(socket)}
+
+  def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, socket),
+    do: {:noreply, load(socket)}
+
+  def handle_info({event, _record}, socket) when event in [:instance_updated, :instance_deleted],
+    do: {:noreply, load(socket)}
+
   def handle_info({_, _}, socket), do: {:noreply, load(socket)}
+  def handle_info(_message, socket), do: {:noreply, socket}
 
   defp load(socket) do
     nodes = Nodes.list_nodes()
     instances = Instances.list_instances()
-    unreachable = Enum.filter(instances, &(Health.evaluate(&1).level == :down))
+    franchise_rows = FranchiseOverview.rows(instances)
 
-    no_fresh_data =
-      Enum.filter(instances, fn
-        %{transport: "node"} = instance -> Fleet.public_state(instance, "site") == :unknown
-        instance -> Health.evaluate(instance).level == :unknown
-      end)
-
-    disconnected = Enum.reject(nodes, &Fleet.connected?/1)
     resources = Map.new(nodes, &{&1.id, Fleet.node_resources(&1)})
 
     operations = Nodes.list_operations(100)
@@ -50,13 +57,8 @@ defmodule BastionWeb.OverviewLive do
     assign(socket,
       nodes: nodes,
       resources: resources,
-      backup_warnings: Fleet.backup_warnings(instances),
       fleet_incidents: fleet_incidents,
-      certificate_warnings: Fleet.certificate_warnings(instances),
-      instances: instances,
-      unreachable: unreachable,
-      no_fresh_data: no_fresh_data,
-      disconnected: disconnected,
+      franchise_rows: franchise_rows,
       operations: operations,
       recent_errors: operations |> Enum.filter(&(&1.status == "error")) |> Enum.take(10),
       recent_incidents: public_history
@@ -66,71 +68,19 @@ defmodule BastionWeb.OverviewLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
-      <h1 class="text-2xl font-bold">Обзор</h1>
-      <div class={[
-        "rounded-xl border p-5",
-        (@unreachable != [] or @disconnected != []) && "border-error/40 bg-error/10",
-        @unreachable == [] and @disconnected == [] && "border-success/40 bg-success/10"
-      ]}>
-        <p class="text-lg font-semibold">
-          {summary(@unreachable, @disconnected, @no_fresh_data, @nodes, @instances)}
-        </p>
-        <p :if={@unreachable != []} class="text-sm">
-          Недоступны сайты: {Enum.map_join(@unreachable, ", ", & &1.name)}
-        </p>
-        <p :if={@disconnected != []} class="text-sm">
-          Нет связи с нодой: {Enum.map_join(@disconnected, ", ", & &1.name)}
-        </p>
-        <p :if={@no_fresh_data != []} class="text-sm">
-          Нет свежих данных: {Enum.map_join(@no_fresh_data, ", ", & &1.name)}
-        </p>
-      </div>
-      <div class="grid gap-4 md:grid-cols-2">
-        <section class="rounded-xl border border-base-300 bg-base-100 p-5">
-          <div class="flex justify-between">
-            <h2 class="font-semibold">Серверы</h2><.link navigate={~p"/nodes"} class="link text-sm">Все серверы</.link>
-          </div>
-          <div :for={node <- @nodes} id={"overview-node-#{node.id}"} class="mt-3">
-            <.link navigate={~p"/nodes/#{node.id}"} class="link">{node.name}</.link>
-            · {if node in @disconnected, do: "Нет связи", else: "На связи"}
-            <span :if={node.maintenance}> · Обслуживание</span>
-            <p class="text-sm text-base-content/70">
-              Связь {Fleet.time(node.last_seen_at)} · Замер {Fleet.time(node.sampled_at)} · CPU {@resources[
-                node.id
-              ].cpu || "—"}%
-              · RAM {Fleet.capacity(@resources[node.id].ram)} · диск {Fleet.capacity(
-                @resources[node.id].disk
-              )}
-            </p>
-            <p :for={warning <- @resources[node.id].warnings} class="text-sm text-warning">
-              {warning}
-            </p>
-          </div>
-          <p :if={@nodes == []} class="mt-3 text-base-content/60">Нет подключённых серверов.</p>
-        </section>
-        <section class="rounded-xl border border-base-300 bg-base-100 p-5">
-          <div class="flex justify-between">
-            <h2 class="font-semibold">Франшизы</h2><.link
-              navigate={~p"/instances"}
-              class="link text-sm"
-            >Все франшизы</.link>
-          </div>
-          <p class="mt-3 text-3xl font-bold">{length(@instances)}</p>
-          <p :for={{instance, state} <- @backup_warnings} class="mt-2 text-warning text-sm">
-            <.link navigate={~p"/instances/#{instance.id}"} class="link">{instance.name}</.link>
-            · {Fleet.label(state)}
-          </p>
-          <p
-            :for={{instance, kind, expires} <- @certificate_warnings}
-            class="mt-2 text-warning text-sm"
-          >
-            <.link navigate={~p"/instances/#{instance.id}"} class="link">{instance.name}</.link>
-            · Сертификат {kind} до {Fleet.time(expires)}
-          </p>
-        </section>
-      </div>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5">
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/"
+    >
+      <.franchise_list rows={@franchise_rows} />
+      <.server_list nodes={@nodes} resources={@resources} />
+
+      <section
+        :if={@recent_errors != [] or @recent_incidents != [] or @fleet_incidents != []}
+        class="rounded-xl border border-base-300 bg-base-100 p-5"
+      >
         <div class="flex justify-between">
           <h2 class="font-semibold">Последние ошибки</h2><.link
             navigate={~p"/operations"}
@@ -165,21 +115,10 @@ defmodule BastionWeb.OverviewLive do
             do: "Устранена",
             else: "Активна"}
         </p>
-        <p
-          :if={@recent_errors == [] and @recent_incidents == [] and @fleet_incidents == []}
-          class="mt-3 text-base-content/60"
-        >
-          Ошибок нет.
-        </p>
       </section>
     </Layouts.app>
     """
   end
-
-  defp summary([], [], [], [], []), do: "Нет свежих данных"
-  defp summary([], [], [], _, _), do: "Всё работает"
-  defp summary([], [], _, _, _), do: "Нет свежих данных"
-  defp summary(_, _, _, _, _), do: "Требуется внимание"
 
   defp resolved?(error, operations) do
     Enum.any?(operations, fn operation ->

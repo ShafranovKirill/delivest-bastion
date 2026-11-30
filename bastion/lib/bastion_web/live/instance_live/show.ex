@@ -905,7 +905,12 @@ defmodule BastionWeb.InstanceLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/instances"
+    >
       <.link
         navigate={~p"/instances"}
         class="inline-flex items-center gap-1 text-sm text-base-content/60 hover:text-base-content"
@@ -913,14 +918,7 @@ defmodule BastionWeb.InstanceLive.Show do
         <.icon name="hero-arrow-left" class="size-4" /> Все франшизы
       </.link>
 
-      <div class="flex flex-wrap items-start justify-between gap-5">
-        <div class="space-y-1">
-          <div class="flex items-center gap-3">
-            <h1 class="text-2xl font-bold">{@instance.name}</h1>
-            <.site_status instance={@instance} level={@health.level} />
-          </div>
-        </div>
-      </div>
+      <.site_status instance={@instance} level={@health.level} />
 
       <section
         :if={@instance.transport == "node"}

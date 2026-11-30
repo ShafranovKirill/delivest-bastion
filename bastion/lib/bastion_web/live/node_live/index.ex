@@ -187,10 +187,14 @@ defmodule BastionWeb.NodeLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/nodes"
+    >
       <div class="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 class="text-2xl font-bold">Серверы</h1>
           <p class="text-sm text-base-content/60">
             {length(@nodes)} серверов
           </p>

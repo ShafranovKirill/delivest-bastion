@@ -23,18 +23,25 @@ defmodule BastionWeb.DomainLiveTest do
     conn = init_test_session(conn, %{"admin" => "admin"})
 
     {:ok, index, _} = live(conn, ~p"/domains")
+    assert has_element?(index, "#open-domain-create")
+    refute has_element?(index, "#new-domain")
+
+    index |> element("#open-domain-create") |> render_click()
     assert has_element?(index, "#new-domain")
 
-    index
-    |> form("#new-domain",
-      domain: %{hostname: "Cafe.Example.ORG.", owner: "client", dns_mode: "external"}
-    )
-    |> render_submit()
+    registration = form(index, "#new-domain", domain: %{hostname: "Cafe.Example.ORG."})
+    render_change(registration)
+    assert has_element?(index, "#domain-create-summary strong", "cafe.example.org")
 
+    result = render_submit(registration)
     domain = Domains.list_domains() |> List.first()
     assert domain.hostname == "cafe.example.org"
-    {:ok, show, _} = live(conn, ~p"/domains/#{domain.id}")
-    assert has_element?(show, "#domain-details")
+    assert domain.owner == "client"
+    {:ok, show, _} = follow_redirect(result, conn, ~p"/domains/#{domain.id}")
+    assert has_element?(show, "#domain-details dd", "Свободен")
+    assert has_element?(show, "#domain-details dd", "Клиент")
+    assert has_element?(show, "#domain-details dd", "Другой DNS-провайдер")
+    assert has_element?(show, "#reserve-domain h2", "Привязать к франшизе")
 
     show
     |> form("#reserve-domain",
@@ -49,5 +56,87 @@ defmodule BastionWeb.DomainLiveTest do
 
     {:ok, index, _} = live(conn, ~p"/domains")
     assert has_element?(index, "#domain-#{domain.id} a[href='/instances/#{instance_id}']", "Cafe")
+  end
+
+  test "domain dialog closes without saving and shows server validation errors", %{conn: conn} do
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    {:ok, index, _} = live(conn, ~p"/domains")
+
+    index |> element("#open-domain-create") |> render_click()
+    index |> element("#domain-create-dialog button", "Отмена") |> render_click()
+    refute has_element?(index, "#new-domain")
+    render_submit(index, "create", %{"domain" => %{"hostname" => "stale.example.com"}})
+    assert Domains.list_domains() == []
+
+    index |> element("#open-domain-create") |> render_click()
+
+    index
+    |> form("#new-domain", domain: %{hostname: "https://pizza.example.com/path"})
+    |> render_submit()
+
+    assert has_element?(index, "#new-domain")
+    assert has_element?(index, "label:has(#domain_hostname) + .text-error")
+    assert Domains.list_domains() == []
+  end
+
+  test "REG.RU zone is conditional and validated before creation", %{conn: conn} do
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    {:ok, index, _} = live(conn, ~p"/domains")
+    index |> element("#open-domain-create") |> render_click()
+
+    refute has_element?(index, "#domain_zone")
+
+    index
+    |> form("#new-domain", domain: %{hostname: "pizza.example.com", dns_mode: "regru"})
+    |> render_change()
+
+    assert has_element?(index, "#domain_zone")
+
+    index
+    |> form("#new-domain", domain: %{zone: "other.com"})
+    |> render_change()
+
+    assert has_element?(index, "label:has(#domain_zone) + .text-error")
+    assert Domains.list_domains() == []
+
+    index
+    |> form("#new-domain", domain: %{zone: "example.com"})
+    |> render_submit()
+
+    assert [%{hostname: "pizza.example.com", zone: "example.com", dns_mode: "regru"}] =
+             Domains.list_domains()
+  end
+
+  test "duplicate address stays in the dialog with a field error", %{conn: conn} do
+    conn = init_test_session(conn, %{"admin" => "admin"})
+
+    {:ok, _} =
+      Domains.create_domain(%{
+        hostname: "pizza.example.com",
+        owner: "client",
+        dns_mode: "external"
+      })
+
+    {:ok, index, _} = live(conn, ~p"/domains")
+    index |> element("#open-domain-create") |> render_click()
+
+    index
+    |> form("#new-domain", domain: %{hostname: "pizza.example.com"})
+    |> render_submit()
+
+    assert has_element?(index, "label:has(#domain_hostname) + .text-error")
+    assert length(Domains.list_domains()) == 1
+  end
+
+  test "an existing manual address keeps a translated label", %{conn: conn} do
+    {:ok, domain} = Domains.create_domain(%{hostname: "manual.example.org", dns_mode: "manual"})
+    conn = init_test_session(conn, %{"admin" => "admin"})
+
+    {:ok, index, _} = live(conn, ~p"/domains")
+    assert has_element?(index, "#domain-#{domain.id} td", "Ручной режим")
+
+    {:ok, show, _} = live(conn, ~p"/domains/#{domain.id}")
+    assert has_element?(show, "#domain-details dd", "Ручной режим")
+    refute has_element?(show, "#reserve-domain")
   end
 end

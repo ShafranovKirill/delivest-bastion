@@ -131,8 +131,12 @@ defmodule BastionWeb.LandingLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
-      <h1 class="text-2xl font-bold">Настройки лендинга</h1>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/landing"
+    >
       <div class="tabs tabs-boxed">
         <button
           :for={

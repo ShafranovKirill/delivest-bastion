@@ -3,6 +3,16 @@ defmodule BastionWeb.Shared.Status do
 
   use BastionWeb, :html
 
+  @site_tones %{
+    ok: :success,
+    down: :error,
+    unknown: :warning,
+    maintenance: :info,
+    stopped: :muted
+  }
+
+  def site_tone(state), do: Map.get(@site_tones, state, :muted)
+
   @doc """
   Status badge shared by the pages. Labels and tones match the Delivest admin
   `status_badge`: success, info, warning, error and muted (ghost).
@@ -36,4 +46,49 @@ defmodule BastionWeb.Shared.Status do
   def tone_class(:warning), do: "badge-warning"
   def tone_class(:error), do: "badge-error"
   def tone_class(:muted), do: "badge-ghost text-base-content/60"
+
+  def domain_state_label("free"), do: "Свободен"
+  def domain_state_label("reserved"), do: "Зарезервирован"
+  def domain_state_label("waiting_dns"), do: "Ожидаем DNS"
+  def domain_state_label("preparing_https"), do: "Готовим HTTPS"
+  def domain_state_label("checking"), do: "Проверяем"
+  def domain_state_label("connected"), do: "Подключён"
+  def domain_state_label("released"), do: "Освобождён"
+  def domain_state_label("error"), do: "Ошибка"
+  def domain_state_label(_), do: "—"
+
+  def domain_dns_label("external"), do: "Другой DNS-провайдер"
+  def domain_dns_label("regru"), do: "REG.RU"
+  def domain_dns_label("manual"), do: "Ручной режим"
+  def domain_dns_label(_), do: "—"
+
+  @doc "Text button with an external link, e.g. «Админка» or «Сайт»."
+  attr :id, :string, required: true
+  attr :href, :string, default: nil
+  attr :label, :string, required: true
+  attr :hint, :string, default: "Адрес ещё не задан"
+
+  def external_action(assigns) do
+    ~H"""
+    <a
+      :if={@href}
+      id={@id}
+      href={@href}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="inline-flex min-h-9 items-center gap-1 text-sm font-medium text-base-content/70 transition-colors hover:text-primary hover:underline"
+    >
+      {@label}
+      <.icon name="hero-arrow-up-right" class="size-3.5" />
+    </a>
+    <span
+      :if={is_nil(@href)}
+      id={@id}
+      class="inline-flex min-h-9 items-center text-sm text-base-content/50"
+      title={@hint}
+    >
+      {@label}
+    </span>
+    """
+  end
 end

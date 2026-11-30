@@ -8,9 +8,9 @@ defmodule Bastion.Domains do
   def list_domains,
     do: Repo.all(from d in Domain, preload: [bindings: [:instance]], order_by: [asc: d.hostname])
 
-  def create_domain(attrs) do
-    %Domain{} |> Domain.changeset(attrs) |> Repo.insert()
-  end
+  def change_domain(attrs), do: Domain.changeset(%Domain{}, attrs)
+
+  def create_domain(attrs), do: attrs |> change_domain() |> Repo.insert()
 
   def get_domain(id) do
     case Repo.get(Domain, id) do

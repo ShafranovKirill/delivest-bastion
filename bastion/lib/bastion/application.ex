@@ -20,6 +20,7 @@ defmodule Bastion.Application do
         Bastion.LoginCodes,
         Bastion.Landing.RateLimiter,
         Bastion.Images,
+        Bastion.ManagedCatalog,
         Bastion.Rollout,
         Bastion.Telegram.Cards,
         # Durable jobs need the endpoint's URL and token configuration during boot.

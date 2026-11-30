@@ -133,9 +133,13 @@ defmodule BastionWeb.NodeLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/nodes"
+    >
       <.link navigate={~p"/nodes"} class="link text-sm">← Серверы</.link>
-      <h1 class="text-2xl font-bold">{@node.name}</h1>
 
       <dl class="grid gap-4 rounded-xl border border-base-300 bg-base-100 p-5 sm:grid-cols-3">
         <div>
