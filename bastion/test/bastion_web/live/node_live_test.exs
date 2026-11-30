@@ -69,9 +69,27 @@ defmodule BastionWeb.NodeLiveTest do
       password: "secret"
     }
 
-    list |> form("#install-node", node: %{params | fingerprint: "wrong"}) |> render_submit()
+    list |> element("#open-install-node") |> render_click()
+
+    list
+    |> form("#install-node-step", node: Map.take(params, [:name, :host, :port]))
+    |> render_submit()
+
+    list
+    |> form("#install-node-step", node: Map.take(params, [:login, :password]))
+    |> render_submit()
+
+    list |> form("#install-node-step", node: %{fingerprint: "wrong"}) |> render_submit()
     assert Nodes.list_nodes() == []
-    list |> form("#install-node", node: params) |> render_submit()
+    assert render(list) =~ "отпечаток Ed25519"
+
+    list
+    |> form("#install-node-step", node: %{fingerprint: params.fingerprint})
+    |> render_submit()
+
+    assert render(list) =~ "Шаг 4 из 4"
+    refute render(list) =~ params.password
+    list |> element("#install-node") |> render_click()
     assert_receive {:ssh_started, task, id}
     assert length(Nodes.list_nodes()) == 1
     {:ok, detail, _} = live(conn, ~p"/nodes/#{id}")
@@ -85,5 +103,109 @@ defmodule BastionWeb.NodeLiveTest do
     ref2 = Process.monitor(task2)
     send(task2, :continue)
     assert_receive {:DOWN, ^ref2, :process, ^task2, :normal}
+  end
+
+  test "wizard can cancel without creating a node and manual registration stays secondary", %{
+    conn: conn
+  } do
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    {:ok, list, html} = live(conn, ~p"/nodes")
+    refute html =~ "Создать токен ручной регистрации"
+    list |> element("#open-install-node") |> render_click()
+
+    list
+    |> form("#install-node-step",
+      node: %{name: "Москва-1", host: "node1.example.com", port: "22"}
+    )
+    |> render_submit()
+
+    assert render(list) =~ "Шаг 2 из 4"
+    list |> element("button[phx-click='close_install']") |> render_click()
+    assert Nodes.list_nodes() == []
+    refute render(list) =~ "Шаг 2 из 4"
+    list |> element("#toggle-manual-registration") |> render_click()
+    assert render(list) =~ "Создать токен ручной регистрации"
+  end
+
+  test "heartbeat connection and infrastructure readiness are distinct", %{conn: conn} do
+    {:ok, node, token} = Nodes.create_node("Dependency server")
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    payload = %{"token" => token, "protocol_version" => 1}
+    assert conn |> post(~p"/node/register", payload) |> json_response(200)
+
+    {:ok, list, _} = live(conn, ~p"/nodes")
+    assert render(list) =~ "Ещё не подключался"
+
+    {:ok, detail, _} = live(conn, ~p"/nodes/#{node.id}")
+    assert render(detail) =~ "Проверка не завершена"
+
+    node = Bastion.Repo.get!(Bastion.Nodes.Node, node.id)
+
+    node
+    |> Ecto.Changeset.change(
+      last_seen_at: DateTime.utc_now(),
+      install_status: "waiting_dependencies",
+      infrastructure: %{
+        "ready" => false,
+        "checks" => %{"certbot" => false},
+        "check_errors" => %{"certbot" => "Нет доступного временного каталога"}
+      }
+    )
+    |> Bastion.Repo.update!()
+
+    {:ok, _list, html} = live(conn, ~p"/nodes")
+    assert html =~ "На связи"
+    assert html =~ "Требуется настройка"
+    refute html =~ "waiting_dependencies"
+
+    {:ok, _detail, html} = live(conn, ~p"/nodes/#{node.id}")
+    assert html =~ "Certbot: Нет доступного временного каталога"
+  end
+
+  test "SSH key is omitted from confirmation and canceled without installation", %{conn: conn} do
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    {:ok, list, _} = live(conn, ~p"/nodes")
+    list |> element("#open-install-node") |> render_click()
+
+    list
+    |> form("#install-node-step",
+      node: %{name: "Key server", host: "node1.example.org", port: "22"}
+    )
+    |> render_submit()
+
+    list |> element("button[phx-value-method='key']") |> render_click()
+    secret = "-----BEGIN OPENSSH PRIVATE KEY-----\nexample\n-----END OPENSSH PRIVATE KEY-----"
+
+    list
+    |> form("#install-node-step", node: %{login: "root", private_key: secret})
+    |> render_submit()
+
+    list
+    |> form("#install-node-step", node: %{fingerprint: "SHA256:" <> String.duplicate("B", 43)})
+    |> render_submit()
+
+    assert render(list) =~ "Шаг 4 из 4"
+    refute render(list) =~ secret
+    list |> element("button[phx-click='close_install']") |> render_click()
+    assert Nodes.list_nodes() == []
+  end
+
+  test "wizard ignores events outside their step and tolerates older infrastructure reports", %{
+    conn: conn
+  } do
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    {:ok, list, _} = live(conn, ~p"/nodes")
+    list |> element("#open-install-node") |> render_click()
+    render_hook(list, "install", %{})
+    render_hook(list, "previous_install", %{})
+    render_hook(list, "auth_method", %{"method" => "key"})
+    assert render(list) =~ "Шаг 1 из 4"
+    assert Nodes.list_nodes() == []
+
+    node = %Bastion.Nodes.Node{
+      infrastructure: %{"checks" => "older payload", "check_errors" => []}
+    }
+
+    assert BastionWeb.NodeLive.Status.check_failures(node) == []
   end
 end
