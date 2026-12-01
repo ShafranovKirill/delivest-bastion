@@ -394,12 +394,47 @@ defmodule Bastion.ManagedInstances do
             Enum.map(~w(site_binding_id api_binding_id media_binding_id), &operation.args[&1])
           )
 
-        case Enum.reduce_while(ids, :ok, fn id, _ ->
-               case Domains.ensure_dns_for_create(id) do
-                 :ok -> {:cont, :ok}
-                 error -> {:halt, error}
-               end
-             end) do
+        zone_result =
+          if operation.progress["zone_access_confirmed"],
+            do: :ok,
+            else: Domains.confirm_managed_zone_access(ids)
+
+        operation =
+          if zone_result == :ok and operation.progress["zone_access_confirmed"] != true do
+            operation
+            |> Ecto.Changeset.change(
+              progress: Map.put(operation.progress, "zone_access_confirmed", true)
+            )
+            |> Repo.update!()
+          else
+            operation
+          end
+
+        publish_result =
+          if zone_result == :ok do
+            Enum.reduce_while(ids, :ok, fn id, _ ->
+              case Domains.publish_dns_for_create(id) do
+                :ok -> {:cont, :ok}
+                error -> {:halt, error}
+              end
+            end)
+          else
+            zone_result
+          end
+
+        result =
+          if publish_result == :ok do
+            Enum.reduce_while(ids, :ok, fn id, _ ->
+              case Domains.check_dns_for_create(id) do
+                :ok -> {:cont, :ok}
+                error -> {:halt, error}
+              end
+            end)
+          else
+            publish_result
+          end
+
+        case result do
           :ok ->
             operation
             |> Ecto.Changeset.change(status: "pending", progress: %{"stage" => "dns_ready"})
@@ -421,7 +456,9 @@ defmodule Bastion.ManagedInstances do
   end
 
   defp record_wait(operation, stage, reason \\ nil) do
-    progress = %{"stage" => stage}
+    progress =
+      operation.progress |> Map.take(["zone_access_confirmed"]) |> Map.put("stage", stage)
+
     progress = if reason, do: Map.put(progress, "reason", inspect(reason)), else: progress
     operation |> Ecto.Changeset.change(progress: progress) |> Repo.update!()
   end

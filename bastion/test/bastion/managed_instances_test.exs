@@ -13,7 +13,7 @@ defmodule Bastion.ManagedInstancesTest do
 
     on_exit(fn ->
       Enum.each(
-        ~w(domain_dns_resolver domain_reg_ru_adapter test_domain_addresses test_domain_txt)a,
+        ~w(domain_dns_resolver domain_reg_ru_adapter test_domain_addresses test_domain_txt test_dns_pid test_dns_fail_add test_dns_existing test_authoritative_addresses test_public_dns_status)a,
         &Application.delete_env(:bastion, &1)
       )
     end)
@@ -277,6 +277,132 @@ defmodule Bastion.ManagedInstancesTest do
     assert Repo.get!(Operation, operation.id).status == "ok"
     assert Enum.all?(ManagedInstances.bindings(id), &(&1.state == "connected"))
     assert Repo.get!(Operation, operation.id).status == "ok"
+  end
+
+  test "creation publishes all three addresses before waiting for public DNS" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, []})
+    node = ready_node("publish-before-wait")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+
+    assert :waiting_dns = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+    assert_receive {:dns_add, {"delivest.ru", "cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_add, {"delivest.ru", "api-cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_add, {"delivest.ru", "media-cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_lookup, "cafe.delivest.ru"}
+    assert Repo.get!(Operation, operation.id).progress["stage"] == "waiting_dns"
+  end
+
+  test "creation publishes every A and AAAA record before DNS propagation checks" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+    ipv6 = "2001:4860:4860::8888"
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, ["8.8.8.8", ipv6]})
+    node = ready_node("dual-stack")
+
+    assert {:ok, _} =
+             Nodes.update_public_addresses(node, %{
+               "public_ipv4" => "8.8.8.8",
+               "public_ipv6" => ipv6
+             })
+
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+
+    assert :ok = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+
+    for subdomain <- ["cafe", "api-cafe", "media-cafe"] do
+      assert_receive {:dns_add, {"delivest.ru", ^subdomain, "A", "8.8.8.8"}}
+      assert_receive {:dns_add, {"delivest.ru", ^subdomain, "AAAA", ^ipv6}}
+    end
+
+    assert_receive {:dns_authoritative_lookup, "cafe.delivest.ru"}
+  end
+
+  test "partial DNS publication retries on the same operation before any lookup" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+    Application.put_env(:bastion, :test_dns_fail_add, {"delivest.ru", "api-cafe", "A", "8.8.8.8"})
+
+    node = ready_node("partial-publication")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+
+    assert {:error, :provider_unavailable} = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+    assert_receive {:dns_add, {"delivest.ru", "cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_add, {"delivest.ru", "api-cafe", "A", "8.8.8.8"}}
+    refute_receive {:dns_lookup, _}
+    assert Repo.get!(Operation, operation.id).progress["stage"] == "dns_error"
+
+    Application.delete_env(:bastion, :test_dns_fail_add)
+    assert :ok = ManagedInstances.advance(operation.id)
+    refute_receive {:dns_zone_checked, _}
+    assert Repo.get!(Operation, operation.id).status == "pending"
+    assert length(ManagedInstances.bindings(id)) == 3
+  end
+
+  test "correct existing record is preserved after confirming zone write access" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+
+    Application.put_env(:bastion, :test_dns_existing, [
+      {"delivest.ru", "cafe", "A", "8.8.8.8"}
+    ])
+
+    node = ready_node("existing-record")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+    assert :ok = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+
+    site = Enum.find(ManagedInstances.bindings(id), &(&1.purpose == "site"))
+    assert site.owned_records == %{}
+  end
+
+  test "authoritative and public DNS observations report different pending causes" do
+    Application.put_env(:bastion, :test_authoritative_addresses, {:ok, ["8.8.8.8"]})
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, []})
+
+    assert {:error,
+            {:dns_mismatch,
+             %{"reason" => "resolver_pending", "authoritative" => ["8.8.8.8"], "public" => []}}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(:bastion, :test_authoritative_addresses, {:ok, ["1.1.1.1"]})
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, ["8.8.8.8"]})
+
+    assert {:error,
+            {:dns_mismatch,
+             %{
+               "reason" => "authoritative_mismatch",
+               "authoritative" => ["1.1.1.1"],
+               "public" => ["8.8.8.8"]
+             }}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(:bastion, :test_authoritative_addresses, {:ok, ["8.8.8.8"]})
+    Application.put_env(:bastion, :test_public_dns_status, {:error, :nxdomain})
+
+    assert {:error,
+            {:dns_mismatch, %{"reason" => "public_negative_cache", "public_status" => "nxdomain"}}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(:bastion, :test_authoritative_addresses, {:error, :timeout})
+    Application.put_env(:bastion, :test_public_dns_status, {:ok, ["8.8.8.8"]})
+
+    assert {:error,
+            {:dns_mismatch,
+             %{
+               "reason" => "authoritative_timeout",
+               "authoritative_status" => "timeout",
+               "public" => ["8.8.8.8"]
+             }}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
   end
 
   test "prepared site requires recorded browser confirmation before one action activation" do

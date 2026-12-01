@@ -192,14 +192,17 @@ defmodule BastionWeb.DomainLive.Show do
           <table class="table table-sm">
             <thead>
               <tr>
-                <th>Тип</th><th>Имя</th><th>Ожидается</th><th>Обнаружено</th>
+                <th>Тип</th><th>Имя</th><th>Ожидается</th><th>Авторитетный DNS</th><th>
+                  Публичный DNS
+                </th>
               </tr>
             </thead>
             <tbody>
               <tr :for={type <- ~w(A AAAA)}>
                 <td>{type}</td><td>{@domain.hostname}</td>
                 <td>{addresses(binding.expected_records, type)}</td>
-                <td>{addresses(binding.observed_records, type)}</td>
+                <td>{addresses(binding.observed_records, type, "authoritative")}</td>
+                <td>{addresses(binding.observed_records, type, "public")}</td>
               </tr>
             </tbody>
           </table>
@@ -230,8 +233,14 @@ defmodule BastionWeb.DomainLive.Show do
     """
   end
 
-  defp addresses(records, type) do
-    records["addresses"]
+  defp addresses(records, type, source \\ "addresses") do
+    values =
+      case source do
+        "public" -> records["public"] || records["addresses"]
+        _ -> records[source]
+      end
+
+    values
     |> List.wrap()
     |> Enum.filter(fn value ->
       (String.contains?(value, ":") && type == "AAAA") ||

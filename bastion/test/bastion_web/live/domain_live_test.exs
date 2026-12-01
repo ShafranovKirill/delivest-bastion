@@ -54,6 +54,30 @@ defmodule BastionWeb.DomainLiveTest do
     assert render(show) =~ "TXT _delivest-verification.cafe.example.org"
     assert render(show) =~ "Ожидается"
 
+    binding = List.first(Domains.get_domain(domain.id).bindings)
+
+    binding
+    |> Ecto.Changeset.change(
+      observed_records: %{
+        "authoritative" => ["1.1.1.1"],
+        "public" => ["8.8.8.8"],
+        "expected" => ["8.8.8.8"]
+      }
+    )
+    |> Bastion.Repo.update!()
+
+    {:ok, observed_show, _} = live(conn, ~p"/domains/#{domain.id}")
+    assert render(observed_show) =~ "Авторитетный DNS"
+    assert has_element?(observed_show, "#binding-#{binding.id} td", "1.1.1.1")
+    assert has_element?(observed_show, "#binding-#{binding.id} td", "8.8.8.8")
+
+    binding
+    |> Ecto.Changeset.change(observed_records: %{"addresses" => ["9.9.9.9"]})
+    |> Bastion.Repo.update!()
+
+    {:ok, legacy_show, _} = live(conn, ~p"/domains/#{domain.id}")
+    assert has_element?(legacy_show, "#binding-#{binding.id} td", "9.9.9.9")
+
     {:ok, index, _} = live(conn, ~p"/domains")
     assert has_element?(index, "#domain-#{domain.id} a[href='/instances/#{instance_id}']", "Cafe")
   end
