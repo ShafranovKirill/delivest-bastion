@@ -25,8 +25,9 @@ defmodule Bastion.Domains.PublicDNS do
     reason =
       cond do
         authoritative_status == "timeout" -> "authoritative_timeout"
-        authoritative_status == "nxdomain" or authoritative == [] -> "authoritative_missing"
+        authoritative_status == "nxdomain" -> "authoritative_missing"
         authoritative_status != "resolved" -> "authoritative_lookup_failed"
+        authoritative == [] -> "authoritative_missing"
         authoritative != wanted -> "authoritative_mismatch"
         public_status == "timeout" -> "public_timeout"
         public_status == "nxdomain" -> "public_negative_cache"

@@ -403,6 +403,15 @@ defmodule Bastion.ManagedInstancesTest do
                "public" => ["8.8.8.8"]
              }}} =
              Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(
+      :bastion,
+      :test_authoritative_addresses,
+      {:error, :authoritative_nameserver_missing}
+    )
+
+    assert {:error, {:dns_mismatch, %{"reason" => "authoritative_lookup_failed"}}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
   end
 
   test "prepared site requires recorded browser confirmation before one action activation" do
