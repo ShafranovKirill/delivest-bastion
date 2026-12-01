@@ -59,6 +59,8 @@ defmodule BastionWeb.OverviewLive do
       resources: resources,
       fleet_incidents: fleet_incidents,
       franchise_rows: franchise_rows,
+      backup_warnings: Fleet.backup_warnings(instances),
+      certificate_warnings: Fleet.certificate_warnings(instances),
       operations: operations,
       recent_errors: operations |> Enum.filter(&(&1.status == "error")) |> Enum.take(10),
       recent_incidents: public_history
@@ -114,6 +116,20 @@ defmodule BastionWeb.OverviewLive do
             "Ошибка выполнения"} · {if resolved?(operation, @operations),
             do: "Устранена",
             else: "Активна"}
+        </p>
+      </section>
+      <section class="rounded-xl border border-base-300 bg-base-100 p-5">
+        <h2 class="font-semibold">Резервные копии и сертификаты</h2>
+        <p :if={@backup_warnings == [] and @certificate_warnings == []} class="mt-3 text-sm">
+          Предупреждений нет.
+        </p>
+        <p :for={{instance, state} <- @backup_warnings} class="mt-3 text-sm">
+          <.link navigate={~p"/instances/#{instance.id}"} class="link">{instance.name}</.link>
+          · {Fleet.label(state)}
+        </p>
+        <p :for={{instance, kind, expires} <- @certificate_warnings} class="mt-3 text-sm">
+          <.link navigate={~p"/instances/#{instance.id}"} class="link">{instance.name}</.link>
+          · Сертификат {kind} до {Fleet.time(expires)}
         </p>
       </section>
     </Layouts.app>
