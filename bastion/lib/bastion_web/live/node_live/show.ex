@@ -126,8 +126,7 @@ defmodule BastionWeb.NodeLive.Show do
     node = Nodes.get_node(socket.assigns.node.id)
     operations = Enum.filter(Nodes.list_operations(), &(&1.node_id == node.id))
 
-    install_operation =
-      Enum.find(operations, &(&1.id == node.install_progress["operation_id"]))
+    install_operation = Nodes.current_install_operation(node)
 
     assign(socket,
       node: node,
@@ -137,7 +136,8 @@ defmodule BastionWeb.NodeLive.Show do
       can_retry_install:
         node.ssh_host && !Fleet.connected?(node) &&
           install_operation && install_operation.status in ["error", "unknown"],
-      can_cancel_install: install_operation && install_operation.status == "unknown"
+      can_cancel_install:
+        install_operation && install_operation.status == "unknown" && !Fleet.connected?(node)
     )
   end
 

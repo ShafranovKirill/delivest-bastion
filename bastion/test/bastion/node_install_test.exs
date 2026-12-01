@@ -213,6 +213,10 @@ defmodule Bastion.NodeInstallTest do
     assert Repo.get!(Operation, retry.id).status == "error"
     assert Nodes.get_node(node.id).install_status == "error"
     assert {:error, :node_connected} = Nodes.retry_install(Nodes.get_node(node.id), params)
+
+    Repo.update_all(from(o in Operation, where: o.id == ^retry.id), set: [status: "unknown"])
+    assert {:error, :node_connected} = Nodes.cancel_stalled_install(node)
+    assert Nodes.get_node(node.id).credential_hash
   end
 
   test "registration wait expires from its own start time" do
@@ -237,6 +241,65 @@ defmodule Bastion.NodeInstallTest do
     Nodes.expire_stalled_installs()
     assert Repo.get!(Operation, operation.id).status == "unknown"
     assert Nodes.get_node(node.id).install_status == "interrupted"
+  end
+
+  test "a recent registration wait remains active even when SSH began long ago" do
+    params = %{
+      "host" => "recent-registration.example.org",
+      "port" => "22",
+      "login" => "root",
+      "fingerprint" => "SHA256:" <> String.duplicate("G", 43),
+      "private_key" => "test-key"
+    }
+
+    assert {:ok, node, operation} = Nodes.start_install("Recent", params)
+    assert_receive {:ssh_started, task, _}
+    Process.exit(task, :kill)
+
+    old = DateTime.add(DateTime.utc_now(), -43 * 60)
+
+    Repo.update_all(from(o in Operation, where: o.id == ^operation.id),
+      set: [status: "waiting_external", inserted_at: old, updated_at: DateTime.utc_now()]
+    )
+
+    Nodes.subscribe()
+    assert :ok = Nodes.expire_stalled_installs()
+    assert Repo.get!(Operation, operation.id).status == "waiting_external"
+    refute_receive :nodes_updated
+    assert {:error, :not_stalled} = Nodes.cancel_stalled_install(node)
+  end
+
+  test "registration and readiness win over a late SSH error" do
+    params = %{
+      "host" => "ready-after-ssh-error.example.org",
+      "port" => "22",
+      "login" => "root",
+      "fingerprint" => "SHA256:" <> String.duplicate("H", 43),
+      "password" => "temporary-secret"
+    }
+
+    assert {:ok, node, operation} = Nodes.start_install("Ready", params)
+    assert_receive {:ssh_started, task, _}
+
+    node
+    |> Ecto.Changeset.change(
+      credential_hash: :crypto.strong_rand_bytes(32),
+      registration_token_hash: nil,
+      infrastructure: %{"ready" => true}
+    )
+    |> Repo.update!()
+
+    ref = Process.monitor(task)
+    send(task, :continue)
+    assert_receive {:DOWN, ^ref, :process, ^task, :normal}
+    assert Repo.get!(Operation, operation.id).status == "ok"
+    assert Nodes.get_node(node.id).install_status == "ready"
+    assert is_nil(Nodes.get_node(node.id).install_error)
+  end
+
+  test "manual registration without an install cannot be cancelled" do
+    assert {:ok, node, _token} = Nodes.create_node("Manual")
+    assert {:error, :not_stalled} = Nodes.cancel_stalled_install(node)
   end
 
   test "startup cleanup removes only owned private SSH credential directories" do

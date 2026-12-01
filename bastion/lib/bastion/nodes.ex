@@ -95,6 +95,13 @@ defmodule Bastion.Nodes do
           limit: ^limit
       )
 
+  def current_install_operation(%Node{} = node) do
+    case node.install_progress["operation_id"] do
+      nil -> nil
+      id -> Repo.one(from o in Operation, where: o.id == ^id and o.node_id == ^node.id)
+    end
+  end
+
   def operations_for(instance_id),
     do:
       Repo.all(
@@ -304,7 +311,7 @@ defmodule Bastion.Nodes do
             true -> "waiting_registration"
           end
 
-        error = if result == :ok, do: nil, else: inspect(result)
+        error = if result == :ok or attempt_ready, do: nil, else: inspect(result)
 
         current
         |> Ecto.Changeset.change(
@@ -317,15 +324,15 @@ defmodule Bastion.Nodes do
         attempt
         |> Ecto.Changeset.change(
           status:
-            if(result != :ok,
-              do: "error",
-              else: if(attempt_ready, do: "ok", else: "waiting_external")
+            if(attempt_ready,
+              do: "ok",
+              else: if(result != :ok, do: "error", else: "waiting_external")
             ),
           progress: %{"stage" => status},
           result:
-            if(result != :ok,
-              do: %{"reason" => error},
-              else: if(attempt_ready, do: %{"ready" => true}, else: %{})
+            if(attempt_ready,
+              do: %{"ready" => true},
+              else: if(result != :ok, do: %{"reason" => error}, else: %{})
             ),
           finished_at: if(result == :ok and not attempt_ready, do: nil, else: DateTime.utc_now())
         )
@@ -339,53 +346,71 @@ defmodule Bastion.Nodes do
   def expire_stalled_installs do
     now = DateTime.utc_now()
 
-    Repo.all(
-      from o in Operation,
-        where: o.action == "provision_node" and o.status in ["running", "waiting_external"]
-    )
-    |> Enum.each(fn operation ->
-      limit =
-        if operation.status == "running",
-          do: @ssh_install_timeout_seconds,
-          else: @registration_timeout_seconds
+    changed? =
+      Repo.all(
+        from o in Operation,
+          where: o.action == "provision_node" and o.status in ["running", "waiting_external"]
+      )
+      |> Enum.reduce(false, fn operation, changed? ->
+        if install_expired?(operation, now) do
+          {:ok, expired?} =
+            Repo.transaction(fn ->
+              node =
+                Repo.one!(from n in Node, where: n.id == ^operation.node_id, lock: "FOR UPDATE")
 
-      reference =
-        if operation.status == "running", do: operation.inserted_at, else: operation.updated_at
+              current =
+                Repo.one!(from o in Operation, where: o.id == ^operation.id, lock: "FOR UPDATE")
 
-      if DateTime.diff(now, reference) >= limit do
-        Repo.transaction(fn ->
-          node = Repo.one!(from n in Node, where: n.id == ^operation.node_id, lock: "FOR UPDATE")
+              if current.status in ["running", "waiting_external"] and
+                   node.install_progress["operation_id"] == current.id and
+                   install_expired?(current, now) do
+                if ready?(node) and is_nil(node.registration_token_hash) do
+                  current
+                  |> Ecto.Changeset.change(
+                    status: "ok",
+                    result: %{"ready" => true},
+                    finished_at: now
+                  )
+                  |> Repo.update!()
+                else
+                  reason = "Время ожидания установки или регистрации истекло"
 
-          current =
-            Repo.one!(from o in Operation, where: o.id == ^operation.id, lock: "FOR UPDATE")
+                  current
+                  |> Ecto.Changeset.change(
+                    status: "unknown",
+                    result: %{"reason" => reason},
+                    finished_at: now
+                  )
+                  |> Repo.update!()
 
-          if current.status in ["running", "waiting_external"] and
-               node.install_progress["operation_id"] == current.id do
-            if ready?(node) and is_nil(node.registration_token_hash) do
-              current
-              |> Ecto.Changeset.change(status: "ok", result: %{"ready" => true}, finished_at: now)
-              |> Repo.update!()
-            else
-              reason = "Время ожидания установки или регистрации истекло"
+                  node
+                  |> Ecto.Changeset.change(install_status: "interrupted", install_error: reason)
+                  |> Repo.update!()
+                end
 
-              current
-              |> Ecto.Changeset.change(
-                status: "unknown",
-                result: %{"reason" => reason},
-                finished_at: now
-              )
-              |> Repo.update!()
+                true
+              else
+                false
+              end
+            end)
 
-              node
-              |> Ecto.Changeset.change(install_status: "interrupted", install_error: reason)
-              |> Repo.update!()
-            end
-          end
-        end)
-      end
-    end)
+          changed? or expired?
+        else
+          changed?
+        end
+      end)
 
-    broadcast()
+    if changed?, do: broadcast()
+    :ok
+  end
+
+  defp install_expired?(%Operation{} = operation, now) do
+    {reference, limit} =
+      if operation.status == "running",
+        do: {operation.inserted_at, @ssh_install_timeout_seconds},
+        else: {operation.updated_at, @registration_timeout_seconds}
+
+    DateTime.diff(now, reference) >= limit
   end
 
   def cancel_stalled_install(%Node{} = node) do
@@ -393,9 +418,21 @@ defmodule Bastion.Nodes do
       Repo.transaction(fn ->
         current = Repo.one!(from n in Node, where: n.id == ^node.id, lock: "FOR UPDATE")
         operation_id = current.install_progress["operation_id"]
-        operation = Repo.get(Operation, operation_id)
+
+        operation =
+          if operation_id,
+            do:
+              Repo.one(
+                from o in Operation,
+                  where: o.id == ^operation_id and o.node_id == ^node.id,
+                  lock: "FOR UPDATE"
+              ),
+            else: nil
 
         cond do
+          Bastion.Fleet.connected?(current) ->
+            Repo.rollback(:node_connected)
+
           is_nil(operation) or operation.status != "unknown" ->
             Repo.rollback(:not_stalled)
 
@@ -411,7 +448,7 @@ defmodule Bastion.Nodes do
             current
             |> Ecto.Changeset.change(
               registration_token_hash: nil,
-              install_status: if(ready?(current), do: "ready", else: "interrupted"),
+              install_status: "interrupted",
               install_error: "Установка отменена оператором"
             )
             |> Repo.update!()
