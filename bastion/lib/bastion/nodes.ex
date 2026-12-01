@@ -18,6 +18,28 @@ defmodule Bastion.Nodes do
   def subscribe_commands(node_id),
     do: Phoenix.PubSub.subscribe(Bastion.PubSub, "node_commands:#{node_id}")
 
+  def request_mobile_registry(instance_id) do
+    case placement_for(instance_id) do
+      %Placement{} = placement ->
+        case Bastion.MobileRegistry.request_reconcile(placement) do
+          {:ok, generation} ->
+            Phoenix.PubSub.broadcast(
+              Bastion.PubSub,
+              "node_commands:#{placement.node_id}",
+              {:mobile_registry_reconcile, instance_id, generation}
+            )
+
+            :ok
+
+          error ->
+            error
+        end
+
+      _ ->
+        {:error, :no_active_placement}
+    end
+  end
+
   def list_nodes, do: Repo.all(from n in Node, order_by: [asc: n.name])
 
   def ready?(%Node{} = node) do
@@ -1102,6 +1124,9 @@ defmodule Bastion.Nodes do
         else: observed
 
     if allowed, do: Repo.update_all(query, set: observed)
+
+    if allowed and placement.state == "active" and is_map(data["mobile_registry"]),
+      do: Bastion.MobileRegistry.observe(instance_id, placement.id, data["mobile_registry"])
   end
 
   defp record_instance_observation(_, _, _), do: :ok
@@ -1119,10 +1144,19 @@ defmodule Bastion.Nodes do
          (is_binary(data["release_version"]) and
             Regex.match?(~r/\A\d+\.\d+\.\d+\z/, data["release_version"]))) and
       (not Map.has_key?(data, "restart_guard") or valid_restart_guard?(data["restart_guard"])) and
+      (not Map.has_key?(data, "mobile_registry") or
+         valid_mobile_registry_summary?(data["mobile_registry"])) and
       (is_nil(data["transfer_ready"]) or match?({:ok, _}, Ecto.UUID.cast(data["transfer_ready"])))
   end
 
   defp valid_instance_observation?(_), do: false
+
+  defp valid_mobile_registry_summary?(%{"status" => "unavailable"}), do: true
+
+  defp valid_mobile_registry_summary?(%{"status" => "ok", "registry_revision" => revision}),
+    do: is_integer(revision) and revision >= 0
+
+  defp valid_mobile_registry_summary?(_), do: false
 
   defp valid_restart_guard?(guard) when is_list(guard) and length(guard) <= 5 do
     Enum.all?(guard, fn item ->

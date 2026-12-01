@@ -67,6 +67,34 @@ defmodule BastionWeb.InstanceLiveTest do
     pid
   end
 
+  test "mobile card distinguishes unavailable source from confirmed empty registry", %{conn: conn} do
+    {:ok, node, _} = Bastion.Nodes.create_node("mobile-pilot")
+    id = Ecto.UUID.generate()
+
+    {:ok, placement} =
+      Bastion.Nodes.prepare_instance(node.id, id, "Mobile Pilot", %{}, "mobile-pilot", 20_080)
+
+    placement = placement |> Ecto.Changeset.change(state: "active") |> Bastion.Repo.update!()
+    Bastion.MobileRegistry.observe(id, placement.id, %{"status" => "unavailable"})
+
+    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{id}")
+    assert has_element?(view, "#mobile-registry-status", "Источник недоступен")
+    refute has_element?(view, "#mobile-registry-empty")
+
+    snapshot = %{
+      "instance_id" => id,
+      "placement_revision" => placement.revision,
+      "registry_revision" => 1,
+      "format_version" => 1,
+      "observed_at" => "2026-12-01T10:00:00Z",
+      "applications" => []
+    }
+
+    assert {:ok, :accepted} = Bastion.MobileRegistry.receive_snapshot(node.id, snapshot)
+    send(view.pid, :nodes_updated)
+    assert has_element?(view, "#mobile-registry-empty", "Регистраций нет")
+  end
+
   test "pages require a login", %{conn: conn} do
     assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/")
     assert redirected_to(get(conn, ~p"/")) == ~p"/login"
