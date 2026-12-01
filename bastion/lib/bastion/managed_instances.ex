@@ -174,11 +174,16 @@ defmodule Bastion.ManagedInstances do
                   o.request_key == ^key
           )
 
-        if operation && operation.requested_by == to_string(actor) &&
-             operation.node_id == attrs.node_id && same_request? do
-          {:replay, operation}
-        else
-          {:conflict, :already_registered}
+        cond do
+          operation && operation.progress["stage"] == "cancelled" ->
+            {:conflict, :creation_cancelled}
+
+          operation && operation.requested_by == to_string(actor) &&
+            operation.node_id == attrs.node_id && same_request? ->
+            {:replay, operation}
+
+          true ->
+            {:conflict, :already_registered}
         end
 
       _ ->
@@ -341,6 +346,9 @@ defmodule Bastion.ManagedInstances do
         Nodes.dispatch_operation(operation)
         {:ok, operation}
 
+      %Operation{status: "error", progress: %{"stage" => "cancelled"}} ->
+        {:error, :creation_cancelled}
+
       %Operation{status: "error"} = operation ->
         with {:ok, resumed} <-
                Nodes.queue_deferred(
@@ -362,6 +370,52 @@ defmodule Bastion.ManagedInstances do
 
       _ ->
         {:error, :not_retryable}
+    end
+  end
+
+  def cancel_create(instance_id, actor) do
+    with {:ok, id} <- Ecto.UUID.cast(instance_id),
+         %Operation{id: operation_id} <-
+           Repo.one(
+             from(o in Operation,
+               where: o.instance_id == ^id and o.action == "instance_create",
+               order_by: [desc: o.inserted_at],
+               limit: 1
+             )
+           ) do
+      :global.trans({{__MODULE__, operation_id}, self()}, fn ->
+        Repo.transaction(fn ->
+          case Repo.one(
+                 from(o in Operation,
+                   where: o.id == ^operation_id and o.instance_id == ^id,
+                   lock: "FOR UPDATE"
+                 )
+               ) do
+            %Operation{status: "waiting_external", progress: %{"stage" => stage}} = operation
+            when stage in ["waiting_dns", "dns_error"] ->
+              operation
+              |> Ecto.Changeset.change(
+                status: "error",
+                progress:
+                  operation.progress
+                  |> Map.put("stage", "cancelled")
+                  |> Map.put("cancelled_by", to_string(actor)),
+                result: %{"reason" => "cancelled_before_dispatch"},
+                finished_at: DateTime.utc_now()
+              )
+              |> Repo.update!()
+
+            _ ->
+              Repo.rollback(:not_cancellable)
+          end
+        end)
+      end)
+      |> tap(fn
+        {:ok, _} -> Phoenix.PubSub.broadcast(Bastion.PubSub, "managed_nodes", :nodes_updated)
+        _ -> :ok
+      end)
+    else
+      _ -> {:error, :not_cancellable}
     end
   end
 
@@ -469,13 +523,14 @@ defmodule Bastion.ManagedInstances do
   def bindings(instance_id), do: Domains.bindings_for(instance_id)
 
   def request_cleanup(instance_id, actor) do
-    with %Operation{status: "error"} <-
+    with %Operation{status: "error"} = creation <-
            Repo.one(
              from o in Operation,
                where: o.instance_id == ^instance_id and o.action == "instance_create",
                order_by: [desc: o.inserted_at],
                limit: 1
            ),
+         true <- creation.progress["stage"] != "cancelled",
          {:ok, operation} <-
            Nodes.queue(instance_id, "instance_cleanup", actor, %{
              "confirm_instance_id" => instance_id,

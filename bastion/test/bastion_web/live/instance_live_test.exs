@@ -206,8 +206,14 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, show, _} = live(log_in(conn), ~p"/instances/#{id}")
     assert has_element?(show, "#managed-creation")
     assert has_element?(show, "#managed-retry-create")
+    assert has_element?(show, "#managed-cancel-create[data-confirm*='DNS-записи останутся']")
     show |> element("#managed-retry-create") |> render_click()
     assert length(Bastion.Nodes.operations_for(id)) == 1
+    show |> element("#managed-cancel-create") |> render_click()
+    assert has_element?(show, "#managed-creation", "отменена")
+    refute has_element?(show, "#managed-retry-create")
+    refute has_element?(show, "#managed-cancel-create")
+    refute has_element?(show, "#managed-cleanup")
   end
 
   test "creation wizard validates each answer and confirms discarding a draft", %{conn: conn} do

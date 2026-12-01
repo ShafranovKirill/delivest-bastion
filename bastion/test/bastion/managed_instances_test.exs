@@ -96,6 +96,63 @@ defmodule Bastion.ManagedInstancesTest do
     assert length(Nodes.operations_for(id)) == 1
   end
 
+  test "cancellation before dispatch persists and stale provisioning cannot resume" do
+    node = ready_node("cancel-pilot")
+    id = Ecto.UUID.generate()
+
+    attrs = %{
+      "instance_id" => id,
+      "node_id" => node.id,
+      "name" => "Cafe",
+      "short_name" => "cancel-cafe"
+    }
+
+    assert {:ok, %Operation{id: operation_id}, _} = ManagedInstances.create(attrs, "owner")
+    assert {:ok, cancelled} = ManagedInstances.cancel_create(id, "admin")
+    assert cancelled.id == operation_id
+    assert cancelled.status == "error"
+    assert cancelled.progress["stage"] == "cancelled"
+    assert cancelled.progress["cancelled_by"] == "admin"
+    assert cancelled.result["reason"] == "cancelled_before_dispatch"
+    assert cancelled.finished_at
+
+    assert {:error, :creation_cancelled} = ManagedInstances.retry_create(id)
+    assert {:error, :creation_cancelled} = ManagedInstances.create(attrs, "owner")
+
+    assert {:error, :cleanup_requires_failed_installation} =
+             ManagedInstances.request_cleanup(id, "admin")
+
+    assert :ok = ManagedInstances.advance(operation_id)
+    assert Repo.get!(Operation, operation_id).status == "error"
+    assert Nodes.pending_operations(node.id) == []
+    assert Nodes.placement_for(id)
+    assert length(ManagedInstances.bindings(id)) == 3
+    assert {:error, :not_cancellable} = ManagedInstances.cancel_create(id, "admin")
+  end
+
+  test "cancellation refuses creation already eligible for agent dispatch" do
+    node = ready_node("dispatched-pilot")
+    id = Ecto.UUID.generate()
+
+    assert {:ok, operation, _} =
+             ManagedInstances.create(
+               %{
+                 "instance_id" => id,
+                 "node_id" => node.id,
+                 "name" => "Cafe",
+                 "short_name" => "dispatched-cafe"
+               },
+               "owner"
+             )
+
+    operation
+    |> Ecto.Changeset.change(status: "pending", progress: %{"stage" => "dns_ready"})
+    |> Repo.update!()
+
+    assert {:error, :not_cancellable} = ManagedInstances.cancel_create(id, "admin")
+    assert Repo.get!(Operation, operation.id).status == "pending"
+  end
+
   test "creation preview shares normalization and reports short-name conflicts" do
     assert {:error, :invalid_short_name} = ManagedInstances.validate_short_name("bad_name")
     assert {:ok, "pizza-market"} = ManagedInstances.validate_short_name(" Pizza-Market ")

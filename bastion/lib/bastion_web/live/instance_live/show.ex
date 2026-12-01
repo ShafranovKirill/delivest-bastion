@@ -318,6 +318,28 @@ defmodule BastionWeb.InstanceLive.Show do
     end
   end
 
+  def handle_event("managed_cancel_create", _, socket) do
+    case ManagedInstances.cancel_create(
+           socket.assigns.instance.id,
+           socket.assigns.current_admin
+         ) do
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> reload()
+         |> put_flash(
+           :info,
+           "Заявка отменена до отправки команды агенту. Франшиза и DNS-записи сохранены"
+         )}
+
+      {:error, _reason} ->
+        {:noreply,
+         socket
+         |> reload()
+         |> put_flash(:error, "Заявку уже нельзя отменить. Карточка обновлена")}
+    end
+  end
+
   def handle_event("managed_cleanup", _, socket) do
     case ManagedInstances.request_cleanup(
            socket.assigns.instance.id,
@@ -1120,19 +1142,35 @@ defmodule BastionWeb.InstanceLive.Show do
           Диагностика: {diagnostics.status} · {inspect(diagnostics.result)}
         </div>
         <div id="managed-creation" class="rounded-lg bg-base-200 p-3 text-sm space-y-2">
+          <% creation = Enum.find(@node_operations, &(&1.action == "instance_create")) %>
           <p>
-            Релиз: {@instance.desired_release || "не выбран"}. Создание: {case Enum.find(
-                                                                                 @node_operations,
-                                                                                 &(&1.action ==
-                                                                                     "instance_create")
-                                                                               ) do
+            Релиз: {@instance.desired_release || "не выбран"}. Создание: {case creation do
               nil -> "не начато"
+              %{progress: %{"stage" => "cancelled"}} -> "отменена"
               op -> op.progress["stage"] || op.status
             end}.
           </p>
           <div class="flex gap-2">
-            <button id="managed-retry-create" class="btn btn-sm" phx-click="managed_retry_create">Повторить создание</button>
             <button
+              :if={creation && creation.progress["stage"] != "cancelled"}
+              id="managed-retry-create"
+              class="btn btn-sm"
+              phx-click="managed_retry_create"
+            >Повторить создание</button>
+            <button
+              :if={
+                creation && creation.status == "waiting_external" &&
+                  creation.progress["stage"] in ~w(waiting_dns dns_error)
+              }
+              id="managed-cancel-create"
+              class="btn btn-sm btn-warning"
+              phx-click="managed_cancel_create"
+              data-confirm="Отменить заявку до отправки команды агенту? Франшиза, размещение и DNS-записи останутся."
+            >Отменить заявку</button>
+            <button
+              :if={
+                creation && creation.status == "error" && creation.progress["stage"] != "cancelled"
+              }
               id="managed-cleanup"
               class="btn btn-sm btn-outline"
               phx-click="managed_cleanup"
