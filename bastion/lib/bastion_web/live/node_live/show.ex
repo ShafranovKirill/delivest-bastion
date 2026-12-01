@@ -102,6 +102,16 @@ defmodule BastionWeb.NodeLive.Show do
     end
   end
 
+  def handle_event("cancel_stalled_install", _, socket) do
+    case Nodes.cancel_stalled_install(socket.assigns.node) do
+      {:ok, _} ->
+        {:noreply, socket |> load() |> put_flash(:info, "Ожидание установки отменено")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Установка уже изменилась. Обновите карточку")}
+    end
+  end
+
   def handle_event("public_addresses", %{"node" => attrs}, socket) do
     case Nodes.update_public_addresses(socket.assigns.node, attrs) do
       {:ok, _} -> {:noreply, socket |> load() |> put_flash(:info, "Адреса сохранены")}
@@ -114,12 +124,20 @@ defmodule BastionWeb.NodeLive.Show do
 
   defp load(socket) do
     node = Nodes.get_node(socket.assigns.node.id)
+    operations = Enum.filter(Nodes.list_operations(), &(&1.node_id == node.id))
+
+    install_operation =
+      Enum.find(operations, &(&1.id == node.install_progress["operation_id"]))
 
     assign(socket,
       node: node,
       resources: Fleet.node_resources(node),
       placements: Nodes.list_placements(node.id),
-      operations: Enum.filter(Nodes.list_operations(), &(&1.node_id == node.id))
+      operations: operations,
+      can_retry_install:
+        node.ssh_host && !Fleet.connected?(node) &&
+          install_operation && install_operation.status in ["error", "unknown"],
+      can_cancel_install: install_operation && install_operation.status == "unknown"
     )
   end
 
@@ -218,7 +236,7 @@ defmodule BastionWeb.NodeLive.Show do
         </p>
         <p>{@node.ssh_login}@{@node.ssh_host}:{@node.ssh_port} · {@node.ssh_fingerprint}</p>
         <.form
-          :if={@node.ssh_host}
+          :if={@can_retry_install}
           for={to_form(%{}, as: :node)}
           id="retry-node-install"
           phx-submit="retry_install"
@@ -237,6 +255,15 @@ defmodule BastionWeb.NodeLive.Show do
           <.input name="node[private_key]" value="" type="textarea" label="Ключ" />
           <button class="btn btn-sm self-end">Повторить установку</button>
         </.form>
+        <button
+          :if={@can_cancel_install}
+          type="button"
+          class="btn btn-sm btn-outline"
+          phx-click="cancel_stalled_install"
+          data-confirm="Отменить ожидание установки этого сервера?"
+        >
+          Отменить установку
+        </button>
         <.form
           for={to_form(%{}, as: :node)}
           id="node-public-addresses"

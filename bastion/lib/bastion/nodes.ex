@@ -9,6 +9,8 @@ defmodule Bastion.Nodes do
   @unresolved ~w(pending running waiting_external unknown)
   @deliverable ~w(pending running unknown)
   @topic "managed_nodes"
+  @ssh_install_timeout_seconds 42 * 60
+  @registration_timeout_seconds 10 * 60
 
   def subscribe, do: Phoenix.PubSub.subscribe(Bastion.PubSub, @topic)
 
@@ -245,6 +247,7 @@ defmodule Bastion.Nodes do
         )
 
       if active, do: Repo.rollback(:install_in_progress)
+      if Bastion.Fleet.connected?(locked), do: Repo.rollback(:node_connected)
       token = supplied_token || secret()
 
       operation =
@@ -277,51 +280,146 @@ defmodule Bastion.Nodes do
   defp run_install(node, operation, token, attrs) do
     result =
       try do
-        SshInstaller.install(node, token, attrs)
+        SshInstaller.install(node, token, Map.put(attrs, "operation_id", operation.id))
       rescue
         _ -> {:error, :installer_crashed}
       catch
         _, _ -> {:error, :installer_crashed}
       end
 
-    current = Repo.get!(Node, node.id)
+    Repo.transaction(fn ->
+      current = Repo.one!(from n in Node, where: n.id == ^node.id, lock: "FOR UPDATE")
+      attempt = Repo.one!(from o in Operation, where: o.id == ^operation.id, lock: "FOR UPDATE")
 
-    if current.install_progress["operation_id"] != operation.id,
-      do: raise("stale install attempt")
+      if current.install_progress["operation_id"] == operation.id and
+           attempt.status == "running" do
+        attempt_ready =
+          current.infrastructure["ready"] == true and not is_nil(current.credential_hash) and
+            is_nil(current.registration_token_hash)
 
-    ready = current.infrastructure["ready"] == true and not is_nil(current.credential_hash)
+        status =
+          cond do
+            attempt_ready -> "ready"
+            result != :ok -> "error"
+            true -> "waiting_registration"
+          end
 
-    status =
-      cond do
-        result != :ok -> "error"
-        ready -> "ready"
-        true -> "waiting_registration"
+        error = if result == :ok, do: nil, else: inspect(result)
+
+        current
+        |> Ecto.Changeset.change(
+          install_status: status,
+          install_error: error,
+          install_progress: %{"stage" => status, "operation_id" => operation.id}
+        )
+        |> Repo.update!()
+
+        attempt
+        |> Ecto.Changeset.change(
+          status:
+            if(result != :ok,
+              do: "error",
+              else: if(attempt_ready, do: "ok", else: "waiting_external")
+            ),
+          progress: %{"stage" => status},
+          result:
+            if(result != :ok,
+              do: %{"reason" => error},
+              else: if(attempt_ready, do: %{"ready" => true}, else: %{})
+            ),
+          finished_at: if(result == :ok and not attempt_ready, do: nil, else: DateTime.utc_now())
+        )
+        |> Repo.update!()
       end
-
-    error = if result == :ok, do: nil, else: inspect(result)
-
-    Repo.get!(Node, node.id)
-    |> Ecto.Changeset.change(
-      install_status: status,
-      install_error: error,
-      install_progress: %{"stage" => status, "operation_id" => operation.id}
-    )
-    |> Repo.update!()
-
-    Repo.get!(Operation, operation.id)
-    |> Ecto.Changeset.change(
-      status: if(result != :ok, do: "error", else: if(ready, do: "ok", else: "waiting_external")),
-      progress: %{"stage" => status},
-      result:
-        if(result != :ok,
-          do: %{"reason" => error},
-          else: if(ready, do: %{"ready" => true}, else: %{})
-        ),
-      finished_at: if(result == :ok and not ready, do: nil, else: DateTime.utc_now())
-    )
-    |> Repo.update!()
+    end)
 
     broadcast()
+  end
+
+  def expire_stalled_installs do
+    now = DateTime.utc_now()
+
+    Repo.all(
+      from o in Operation,
+        where: o.action == "provision_node" and o.status in ["running", "waiting_external"]
+    )
+    |> Enum.each(fn operation ->
+      limit =
+        if operation.status == "running",
+          do: @ssh_install_timeout_seconds,
+          else: @registration_timeout_seconds
+
+      reference =
+        if operation.status == "running", do: operation.inserted_at, else: operation.updated_at
+
+      if DateTime.diff(now, reference) >= limit do
+        Repo.transaction(fn ->
+          node = Repo.one!(from n in Node, where: n.id == ^operation.node_id, lock: "FOR UPDATE")
+
+          current =
+            Repo.one!(from o in Operation, where: o.id == ^operation.id, lock: "FOR UPDATE")
+
+          if current.status in ["running", "waiting_external"] and
+               node.install_progress["operation_id"] == current.id do
+            if ready?(node) and is_nil(node.registration_token_hash) do
+              current
+              |> Ecto.Changeset.change(status: "ok", result: %{"ready" => true}, finished_at: now)
+              |> Repo.update!()
+            else
+              reason = "Время ожидания установки или регистрации истекло"
+
+              current
+              |> Ecto.Changeset.change(
+                status: "unknown",
+                result: %{"reason" => reason},
+                finished_at: now
+              )
+              |> Repo.update!()
+
+              node
+              |> Ecto.Changeset.change(install_status: "interrupted", install_error: reason)
+              |> Repo.update!()
+            end
+          end
+        end)
+      end
+    end)
+
+    broadcast()
+  end
+
+  def cancel_stalled_install(%Node{} = node) do
+    result =
+      Repo.transaction(fn ->
+        current = Repo.one!(from n in Node, where: n.id == ^node.id, lock: "FOR UPDATE")
+        operation_id = current.install_progress["operation_id"]
+        operation = Repo.get(Operation, operation_id)
+
+        cond do
+          is_nil(operation) or operation.status != "unknown" ->
+            Repo.rollback(:not_stalled)
+
+          true ->
+            operation
+            |> Ecto.Changeset.change(
+              status: "error",
+              result: %{"reason" => "Установка отменена оператором"},
+              finished_at: DateTime.utc_now()
+            )
+            |> Repo.update!()
+
+            current
+            |> Ecto.Changeset.change(
+              registration_token_hash: nil,
+              install_status: if(ready?(current), do: "ready", else: "interrupted"),
+              install_error: "Установка отменена оператором"
+            )
+            |> Repo.update!()
+        end
+      end)
+
+    if match?({:ok, _}, result), do: broadcast()
+    result
   end
 
   def recover_interrupted_installs do
@@ -351,18 +449,25 @@ defmodule Bastion.Nodes do
     broadcast()
   end
 
-  def install_stage(node_id, stage)
+  def install_stage(node_id, operation_id, stage)
       when stage in ~w(preflight download packages release systemd registration ready) do
-    if node = Repo.get(Node, node_id) do
-      node
-      |> Ecto.Changeset.change(
-        install_status: stage,
-        install_progress: Map.put(node.install_progress, "stage", stage)
-      )
-      |> Repo.update!()
+    Repo.transaction(fn ->
+      if node = Repo.one(from n in Node, where: n.id == ^node_id, lock: "FOR UPDATE") do
+        operation = Repo.get(Operation, operation_id)
 
-      broadcast()
-    end
+        if node.install_progress["operation_id"] == operation_id and
+             operation && operation.status == "running" do
+          node
+          |> Ecto.Changeset.change(
+            install_status: stage,
+            install_progress: Map.put(node.install_progress, "stage", stage)
+          )
+          |> Repo.update!()
+        end
+      end
+    end)
+
+    broadcast()
   end
 
   def reset_registration(%Node{} = node) do
@@ -989,15 +1094,22 @@ defmodule Bastion.Nodes do
             infrastructure: infrastructure,
             install_status:
               cond do
-                infrastructure["ready"] == true and not is_nil(current.credential_hash) -> "ready"
-                current.install_status == "ready" -> "waiting_dependencies"
-                true -> current.install_status
+                infrastructure["ready"] == true and not is_nil(current.credential_hash) and
+                    is_nil(current.registration_token_hash) ->
+                  "ready"
+
+                current.install_status == "ready" ->
+                  "waiting_dependencies"
+
+                true ->
+                  current.install_status
               end
           ] ++ observation
         )
         |> Repo.update!()
 
-        if infrastructure["ready"] == true and not is_nil(current.credential_hash) do
+        if infrastructure["ready"] == true and not is_nil(current.credential_hash) and
+             is_nil(current.registration_token_hash) do
           case Repo.one(
                  from o in Operation,
                    where:

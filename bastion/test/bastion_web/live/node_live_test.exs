@@ -93,10 +93,11 @@ defmodule BastionWeb.NodeLiveTest do
     assert_receive {:ssh_started, task, id}
     assert length(Nodes.list_nodes()) == 1
     {:ok, detail, _} = live(conn, ~p"/nodes/#{id}")
-    assert has_element?(detail, "#retry-node-install")
+    refute has_element?(detail, "#retry-node-install")
     ref = Process.monitor(task)
     send(task, :continue)
     assert_receive {:DOWN, ^ref, :process, ^task, :normal}
+    assert has_element?(detail, "#retry-node-install")
     detail |> form("#retry-node-install", node: Map.delete(params, :name)) |> render_submit()
     assert_receive {:ssh_started, task2, ^id}
     assert length(Nodes.list_nodes()) == 1
