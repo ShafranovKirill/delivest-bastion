@@ -2,6 +2,8 @@ defmodule BastionWeb.NodeLive.Show do
   use BastionWeb, :live_view
 
   alias Bastion.{Fleet, NodeMaintenance, Nodes}
+  alias BastionWeb.NodeLive.Status
+  import BastionWeb.Shared.Status, only: [status_badge: 1]
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -100,6 +102,16 @@ defmodule BastionWeb.NodeLive.Show do
     end
   end
 
+  def handle_event("cancel_stalled_install", _, socket) do
+    case Nodes.cancel_stalled_install(socket.assigns.node) do
+      {:ok, _} ->
+        {:noreply, socket |> load() |> put_flash(:info, "Ожидание установки отменено")}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Установка уже изменилась. Обновите карточку")}
+    end
+  end
+
   def handle_event("public_addresses", %{"node" => attrs}, socket) do
     case Nodes.update_public_addresses(socket.assigns.node, attrs) do
       {:ok, _} -> {:noreply, socket |> load() |> put_flash(:info, "Адреса сохранены")}
@@ -112,12 +124,20 @@ defmodule BastionWeb.NodeLive.Show do
 
   defp load(socket) do
     node = Nodes.get_node(socket.assigns.node.id)
+    operations = Enum.filter(Nodes.list_operations(), &(&1.node_id == node.id))
+
+    install_operation = Nodes.current_install_operation(node)
 
     assign(socket,
       node: node,
       resources: Fleet.node_resources(node),
       placements: Nodes.list_placements(node.id),
-      operations: Enum.filter(Nodes.list_operations(), &(&1.node_id == node.id))
+      operations: operations,
+      can_retry_install:
+        node.ssh_host && !Fleet.connected?(node) &&
+          install_operation && install_operation.status in ["error", "unknown"],
+      can_cancel_install:
+        install_operation && install_operation.status == "unknown" && !Fleet.connected?(node)
     )
   end
 
@@ -131,9 +151,14 @@ defmodule BastionWeb.NodeLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/nodes"
+    >
       <.link navigate={~p"/nodes"} class="link text-sm">← Серверы</.link>
-      <h1 class="text-2xl font-bold">{@node.name}</h1>
+
       <dl class="grid gap-4 rounded-xl border border-base-300 bg-base-100 p-5 sm:grid-cols-3">
         <div>
           <dt class="text-sm text-base-content/60">Node</dt><dd>{@node.version || "Нет данных"}</dd>
@@ -165,13 +190,53 @@ defmodule BastionWeb.NodeLive.Show do
         </button>
       </section>
       <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Подключение по SSH</h2>
-        <p id="install-status">
-          {@node.install_status} · {@node.install_error || "Ожидаем подключения"}
+        <h2 class="font-semibold">Состояние сервера</h2>
+        <dl class="grid gap-4 sm:grid-cols-3">
+          <div>
+            <dt class="text-sm text-base-content/60">Установка</dt><dd id="install-status">
+              <.status_badge
+                label={Status.install_label(@node)}
+                tone={Status.tone(Status.install_label(@node))}
+              />
+            </dd>
+          </div>
+          <div>
+            <dt class="text-sm text-base-content/60">Связь</dt><dd id="connection-status">
+              <.status_badge
+                label={Status.connection_label(@node)}
+                tone={Status.tone(Status.connection_label(@node))}
+              />
+            </dd>
+          </div>
+          <div>
+            <dt class="text-sm text-base-content/60">Готовность</dt><dd id="readiness-status">
+              <.status_badge
+                label={Status.readiness_label(@node)}
+                tone={Status.tone(Status.readiness_label(@node))}
+              />
+            </dd>
+          </div>
+        </dl>
+        <p :if={@node.install_error} class="text-sm text-error">{@node.install_error}</p>
+        <ul
+          :if={Status.check_failures(@node) != []}
+          id="infrastructure-failures"
+          class="text-sm text-warning"
+        >
+          <li :for={failure <- Status.check_failures(@node)}>{failure}</li>
+        </ul>
+        <p
+          :if={
+            Status.readiness_label(@node) == "Требуется настройка" and
+              Status.check_failures(@node) == []
+          }
+          class="text-sm text-warning"
+        >
+          Сервер не прислал детали проверок инфраструктуры.
         </p>
         <p>{@node.ssh_login}@{@node.ssh_host}:{@node.ssh_port} · {@node.ssh_fingerprint}</p>
         <.form
-          :if={@node.ssh_host}
+          :if={@can_retry_install}
           for={to_form(%{}, as: :node)}
           id="retry-node-install"
           phx-submit="retry_install"
@@ -190,6 +255,15 @@ defmodule BastionWeb.NodeLive.Show do
           <.input name="node[private_key]" value="" type="textarea" label="Ключ" />
           <button class="btn btn-sm self-end">Повторить установку</button>
         </.form>
+        <button
+          :if={@can_cancel_install}
+          type="button"
+          class="btn btn-sm btn-outline"
+          phx-click="cancel_stalled_install"
+          data-confirm="Отменить ожидание установки этого сервера?"
+        >
+          Отменить установку
+        </button>
         <.form
           for={to_form(%{}, as: :node)}
           id="node-public-addresses"

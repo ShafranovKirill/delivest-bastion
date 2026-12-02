@@ -97,11 +97,15 @@ defmodule BastionWeb.InstanceLive.Move do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/instances"
+    >
       <div class="space-y-6">
         <.link navigate={~p"/instances/#{@instance.id}"} class="link">← {@instance.name}</.link>
         <div>
-          <h1 class="text-2xl font-bold">Перенос франшизы</h1>
           <p class="text-sm text-base-content/70">
             Источник — {@source.node.name}. Постоянный ID {@instance.id}.
           </p>

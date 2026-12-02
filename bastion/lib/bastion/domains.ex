@@ -8,9 +8,9 @@ defmodule Bastion.Domains do
   def list_domains,
     do: Repo.all(from d in Domain, preload: [bindings: [:instance]], order_by: [asc: d.hostname])
 
-  def create_domain(attrs) do
-    %Domain{} |> Domain.changeset(attrs) |> Repo.insert()
-  end
+  def change_domain(attrs), do: Domain.changeset(%Domain{}, attrs)
+
+  def create_domain(attrs), do: attrs |> change_domain() |> Repo.insert()
 
   def get_domain(id) do
     case Repo.get(Domain, id) do
@@ -114,13 +114,58 @@ defmodule Bastion.Domains do
   # A new installation needs DNS before Node can issue its certificates. This
   # performs the DNS half of request_prepare without sending a domain command.
   def ensure_dns_for_create(binding_id) do
+    with :ok <- publish_dns_for_create(binding_id),
+         do: check_dns_for_create(binding_id)
+  end
+
+  def confirm_managed_zone_access(binding_ids) do
+    binding_ids
+    |> Enum.map(&get_binding/1)
+    |> Enum.filter(&match?(%Binding{domain: %{dns_mode: "regru"}}, &1))
+    |> Enum.map(& &1.domain.zone)
+    |> Enum.uniq()
+    |> Enum.reduce_while(:ok, fn zone, _ ->
+      case reg_ru().connection_check(zone) do
+        {:ok, _} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  def publish_dns_for_create(binding_id) do
     with %Binding{} = binding <- get_binding(binding_id),
          true <- binding.state in ~w(reserved waiting_dns error checking connected),
          {:ok, addresses} <- expected_addresses(binding.instance_id),
          :ok <- store_expected(binding, addresses),
          :ok <- ownership_confirmed?(binding, nil),
-         :ok <- provision_managed_records(binding, addresses),
-         {:ok, observed} <- Bastion.Domains.PublicDNS.check(binding.domain.hostname, addresses) do
+         :ok <- provision_managed_records(binding, addresses) do
+      :ok
+    else
+      {:error, :ownership_unconfirmed} ->
+        mark_dns_wait(binding_id, %{}, "Опубликуйте TXT запись подтверждения")
+        {:error, :waiting_dns}
+
+      false ->
+        {:error, :binding_changed}
+
+      nil ->
+        {:error, :binding_not_found}
+
+      other ->
+        other
+    end
+  end
+
+  def check_dns_for_create(binding_id) do
+    with %Binding{} = binding <- get_binding(binding_id),
+         true <- binding.state in ~w(reserved waiting_dns error checking connected),
+         {:ok, addresses} <- expected_addresses(binding.instance_id),
+         {:ok, observed} <-
+           Bastion.Domains.PublicDNS.check_for_create(
+             binding.domain.hostname,
+             binding.domain.zone,
+             addresses
+           ) do
       binding
       |> Ecto.Changeset.change(
         state: "checking",
@@ -135,11 +180,24 @@ defmodule Bastion.Domains do
       :ok
     else
       {:error, {:dns_mismatch, observed}} ->
-        mark_dns_wait(binding_id, observed, "Опубликуйте ожидаемые A/AAAA записи")
+        next_step =
+          case observed["reason"] do
+            reason when reason in ["resolver_pending", "public_negative_cache"] ->
+              "Авторитетный DNS обновился. Дождитесь публичных резолверов"
+
+            reason when reason in ["authoritative_timeout", "public_timeout"] ->
+              "DNS-сервер не ответил. Повторите проверку"
+
+            _ ->
+              "Исправьте A/AAAA записи на авторитетном DNS"
+          end
+
+        mark_dns_wait(binding_id, observed, next_step)
         {:error, :waiting_dns}
 
-      {:error, :ownership_unconfirmed} ->
-        mark_dns_wait(binding_id, %{}, "Опубликуйте TXT запись подтверждения")
+      {:error, reason}
+      when reason in [:authoritative_lookup_failed, :authoritative_nameserver_missing] ->
+        mark_dns_wait(binding_id, %{"reason" => to_string(reason)}, "Повторите проверку DNS")
         {:error, :waiting_dns}
 
       false ->

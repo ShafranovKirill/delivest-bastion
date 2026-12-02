@@ -6,7 +6,7 @@ defmodule Bastion.ManagedRollout do
   alias Bastion.{ManagedUpdates, Nodes, Repo}
   alias Bastion.Instances.Instance
   alias Bastion.ManagedRollout.{Item, Rollout, Worker}
-  alias Bastion.Nodes.Placement
+  alias Bastion.Nodes.{Operation, Placement}
 
   def latest do
     Repo.one(
@@ -34,6 +34,41 @@ defmodule Bastion.ManagedRollout do
     Repo.one(from r in Rollout, where: r.status == "running", limit: 1)
   end
 
+  @doc "Installations eligible for the pinned release, independent of the list page's search."
+  def eligible_targets(release) do
+    with {:ok, release} <- ManagedUpdates.resolve(release) do
+      busy =
+        Repo.all(
+          from o in Operation,
+            where:
+              not is_nil(o.instance_id) and
+                o.status in ~w(pending running waiting_external unknown),
+            select: o.instance_id
+        )
+        |> MapSet.new()
+
+      targets =
+        Nodes.active_placements()
+        |> Enum.flat_map(fn {_id, placement} ->
+          case {placement.instance, placement} do
+            {%Instance{transport: "node"} = instance,
+             %Placement{observed_state: "running", observed_release: version, node: node}}
+            when is_binary(version) ->
+              if not node.maintenance and not MapSet.member?(busy, instance.id) and
+                   Bastion.Releases.newer?(release.version, version),
+                 do: [instance],
+                 else: []
+
+            _ ->
+              []
+          end
+        end)
+        |> Enum.sort_by(&String.downcase(&1.name))
+
+      {:ok, targets}
+    end
+  end
+
   def get(id), do: Repo.get(Rollout, id) |> Repo.preload(items: [:instance, :operation])
 
   def start(ids, canary_id, requested_by, release \\ nil)
@@ -44,7 +79,7 @@ defmodule Bastion.ManagedRollout do
          {:ok, ids} <- select_candidates(ids, canary_id, release) do
       result =
         Repo.transaction(fn ->
-          if Repo.exists?(from r in Rollout, where: r.status == "running"),
+          if Repo.exists?(from r in Rollout, where: r.status in ["running", "paused"]),
             do: Repo.rollback(:already_running)
 
           rollout =
@@ -289,33 +324,13 @@ defmodule Bastion.ManagedRollout do
   end
 
   defp select_candidates(ids, canary_id, release) do
-    all? = ids == []
-    ids = if all?, do: Map.keys(Nodes.active_placements()), else: Enum.uniq(ids)
-    ids = if all?, do: Enum.reject(ids, &installed?(&1, release.version)), else: ids
+    with {:ok, targets} <- eligible_targets(release) do
+      allowed = MapSet.new(targets, & &1.id)
+      ids = if ids == [], do: Enum.map(targets, & &1.id), else: Enum.uniq(ids)
 
-    valid =
-      ids != [] and canary_id in ids and
-        Enum.all?(ids, fn id ->
-          case Nodes.placement_for(id) do
-            %Placement{observed_state: "running", observed_release: version, node: node}
-            when is_binary(version) ->
-              match?(%Instance{transport: "node"}, Repo.get(Instance, id)) and
-                not node.maintenance and Bastion.Releases.newer?(release.version, version)
-
-            _ ->
-              false
-          end
-        end)
-
-    if valid,
-      do: {:ok, [canary_id | Enum.sort(ids -- [canary_id])]},
-      else: {:error, :invalid_selection}
-  end
-
-  defp installed?(id, version) do
-    case Nodes.placement_for(id) do
-      %Placement{observed_release: ^version} -> true
-      _ -> false
+      if ids != [] and canary_id in ids and Enum.all?(ids, &MapSet.member?(allowed, &1)),
+        do: {:ok, [canary_id | Enum.sort(ids -- [canary_id])]},
+        else: {:error, :invalid_selection}
     end
   end
 end

@@ -3,7 +3,7 @@ defmodule Bastion.Snapshots.Worker do
     queue: :backups,
     max_attempts: 12,
     unique: [
-      fields: [:args],
+      fields: [:worker, :args],
       keys: [:instance_id],
       states: [:available, :scheduled, :executing, :retryable],
       period: 86_400

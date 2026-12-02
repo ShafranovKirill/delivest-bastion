@@ -2,12 +2,20 @@ defmodule BastionWeb.NodeChannel do
   use Phoenix.Channel
 
   alias Bastion.Nodes
+  alias Bastion.MobileRegistry
 
   @impl true
-  def join("node:" <> node_id, %{"protocol_version" => 1}, socket) do
+  def join("node:" <> node_id, %{"protocol_version" => 1} = params, socket) do
     if node_id == socket.assigns.node_id and authorized?(socket) do
       send(self(), :after_join)
-      {:ok, socket}
+      mobile? = "mobile_registry_v1" in Map.get(params, "capabilities", [])
+
+      {:ok,
+       %{
+         capabilities: if(mobile?, do: ["mobile_registry_v1"], else: []),
+         mobile_registry_generations:
+           if(mobile?, do: MobileRegistry.generations_for_node(node_id), else: %{})
+       }, Phoenix.Socket.assign(socket, :mobile_registry?, mobile?)}
     else
       {:error, %{reason: "unauthorized"}}
     end
@@ -35,6 +43,17 @@ defmodule BastionWeb.NodeChannel do
     {:noreply, socket}
   end
 
+  def handle_info({:mobile_registry_reconcile, instance_id, generation}, socket) do
+    if authorized?(socket) and socket.assigns[:mobile_registry?],
+      do:
+        push(socket, "mobile_registry_reconcile", %{
+          instance_id: instance_id,
+          registry_generation: generation
+        })
+
+    {:noreply, socket}
+  end
+
   @impl true
   def handle_in("heartbeat", payload, socket) do
     with :ok <- authorize(socket),
@@ -42,6 +61,39 @@ defmodule BastionWeb.NodeChannel do
       {:reply, :ok, socket}
     else
       _ -> {:reply, {:error, %{reason: "invalid_heartbeat"}}, socket}
+    end
+  end
+
+  def handle_in("mobile_registry_snapshot", payload, socket) do
+    with :ok <- authorize(socket),
+         true <- socket.assigns[:mobile_registry?],
+         {:ok, status} <- MobileRegistry.receive_snapshot(socket.assigns.node_id, payload) do
+      push(socket, "mobile_registry_ack", %{
+        instance_id: payload["instance_id"],
+        placement_revision: payload["placement_revision"],
+        registry_revision: payload["registry_revision"],
+        registry_generation: payload["registry_generation"],
+        status: status
+      })
+
+      {:reply, :ok, socket}
+    else
+      {:error, reason} when reason in [:stale_placement, :stale_generation] ->
+        push(socket, "mobile_registry_ack", %{
+          instance_id: payload["instance_id"],
+          placement_revision: payload["placement_revision"],
+          registry_revision: payload["registry_revision"],
+          registry_generation: payload["registry_generation"],
+          status: to_string(reason)
+        })
+
+        {:reply, :ok, socket}
+
+      {:error, reason} ->
+        {:reply, {:error, %{reason: to_string(reason)}}, socket}
+
+      _ ->
+        {:reply, {:error, %{reason: "unsupported_extension"}}, socket}
     end
   end
 
