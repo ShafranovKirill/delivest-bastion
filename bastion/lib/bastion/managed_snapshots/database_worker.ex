@@ -2,7 +2,7 @@ defmodule Bastion.ManagedSnapshots.DatabaseWorker do
   use Oban.Worker,
     queue: :backups,
     max_attempts: 5,
-    unique: [fields: [:args], states: [:available, :scheduled, :executing, :retryable]]
+    unique: [fields: [:worker, :args], states: [:available, :scheduled, :executing, :retryable]]
 
   alias Bastion.{Instances, ManagedSnapshots, Nodes}
 

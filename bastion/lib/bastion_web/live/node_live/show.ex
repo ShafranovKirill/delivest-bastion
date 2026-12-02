@@ -2,6 +2,8 @@ defmodule BastionWeb.NodeLive.Show do
   use BastionWeb, :live_view
 
   alias Bastion.{Fleet, NodeMaintenance, Nodes}
+  alias BastionWeb.NodeLive.Status
+  import BastionWeb.Shared.Status, only: [status_badge: 1]
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -131,9 +133,14 @@ defmodule BastionWeb.NodeLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/nodes"
+    >
       <.link navigate={~p"/nodes"} class="link text-sm">← Серверы</.link>
-      <h1 class="text-2xl font-bold">{@node.name}</h1>
+
       <dl class="grid gap-4 rounded-xl border border-base-300 bg-base-100 p-5 sm:grid-cols-3">
         <div>
           <dt class="text-sm text-base-content/60">Node</dt><dd>{@node.version || "Нет данных"}</dd>
@@ -165,9 +172,49 @@ defmodule BastionWeb.NodeLive.Show do
         </button>
       </section>
       <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Подключение по SSH</h2>
-        <p id="install-status">
-          {@node.install_status} · {@node.install_error || "Ожидаем подключения"}
+        <h2 class="font-semibold">Состояние сервера</h2>
+        <dl class="grid gap-4 sm:grid-cols-3">
+          <div>
+            <dt class="text-sm text-base-content/60">Установка</dt><dd id="install-status">
+              <.status_badge
+                label={Status.install_label(@node)}
+                tone={Status.tone(Status.install_label(@node))}
+              />
+            </dd>
+          </div>
+          <div>
+            <dt class="text-sm text-base-content/60">Связь</dt><dd id="connection-status">
+              <.status_badge
+                label={Status.connection_label(@node)}
+                tone={Status.tone(Status.connection_label(@node))}
+              />
+            </dd>
+          </div>
+          <div>
+            <dt class="text-sm text-base-content/60">Готовность</dt><dd id="readiness-status">
+              <.status_badge
+                label={Status.readiness_label(@node)}
+                tone={Status.tone(Status.readiness_label(@node))}
+              />
+            </dd>
+          </div>
+        </dl>
+        <p :if={@node.install_error} class="text-sm text-error">{@node.install_error}</p>
+        <ul
+          :if={Status.check_failures(@node) != []}
+          id="infrastructure-failures"
+          class="text-sm text-warning"
+        >
+          <li :for={failure <- Status.check_failures(@node)}>{failure}</li>
+        </ul>
+        <p
+          :if={
+            Status.readiness_label(@node) == "Требуется настройка" and
+              Status.check_failures(@node) == []
+          }
+          class="text-sm text-warning"
+        >
+          Сервер не прислал детали проверок инфраструктуры.
         </p>
         <p>{@node.ssh_login}@{@node.ssh_host}:{@node.ssh_port} · {@node.ssh_fingerprint}</p>
         <.form

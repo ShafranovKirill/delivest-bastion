@@ -13,7 +13,7 @@ defmodule Bastion.ManagedInstancesTest do
 
     on_exit(fn ->
       Enum.each(
-        ~w(domain_dns_resolver domain_reg_ru_adapter test_domain_addresses test_domain_txt)a,
+        ~w(domain_dns_resolver domain_reg_ru_adapter test_domain_addresses test_domain_txt test_dns_pid test_dns_fail_add test_dns_existing test_authoritative_addresses test_public_dns_status)a,
         &Application.delete_env(:bastion, &1)
       )
     end)
@@ -66,6 +66,12 @@ defmodule Bastion.ManagedInstancesTest do
     id = Ecto.UUID.generate()
     attrs = %{"instance_id" => id, "node_id" => node.id, "name" => "Cafe", "short_name" => "cafe"}
 
+    node = node |> Ecto.Changeset.change(maintenance: true) |> Repo.update!()
+    assert {:error, :node_not_ready} = ManagedInstances.create(attrs, "owner")
+    assert Nodes.operations_for(id) == []
+    assert Nodes.placement_for(id) == nil
+    node |> Ecto.Changeset.change(maintenance: false) |> Repo.update!()
+
     assert {:ok, %Operation{status: "waiting_external"} = operation, nil} =
              ManagedInstances.create(attrs, "owner")
 
@@ -88,6 +94,166 @@ defmodule Bastion.ManagedInstancesTest do
     operation |> Ecto.Changeset.change(status: "unknown") |> Repo.update!()
     assert {:ok, %Operation{id: ^same_id}} = ManagedInstances.retry_create(id)
     assert length(Nodes.operations_for(id)) == 1
+  end
+
+  test "cancellation before dispatch persists and stale provisioning cannot resume" do
+    node = ready_node("cancel-pilot")
+    id = Ecto.UUID.generate()
+
+    attrs = %{
+      "instance_id" => id,
+      "node_id" => node.id,
+      "name" => "Cafe",
+      "short_name" => "cancel-cafe"
+    }
+
+    assert {:ok, %Operation{id: operation_id}, _} = ManagedInstances.create(attrs, "owner")
+    assert {:ok, cancelled} = ManagedInstances.cancel_create(id, "admin")
+    assert cancelled.id == operation_id
+    assert cancelled.status == "error"
+    assert cancelled.progress["stage"] == "cancelled"
+    assert cancelled.progress["cancelled_by"] == "admin"
+    assert cancelled.result["reason"] == "cancelled_before_dispatch"
+    assert cancelled.finished_at
+
+    assert {:error, :creation_cancelled} = ManagedInstances.retry_create(id)
+    assert {:error, :creation_cancelled} = ManagedInstances.create(attrs, "owner")
+
+    assert {:error, :cleanup_requires_failed_installation} =
+             ManagedInstances.request_cleanup(id, "admin")
+
+    assert :ok = ManagedInstances.advance(operation_id)
+    assert Repo.get!(Operation, operation_id).status == "error"
+    assert Nodes.pending_operations(node.id) == []
+    assert Nodes.placement_for(id)
+    assert length(ManagedInstances.bindings(id)) == 3
+    assert {:error, :not_cancellable} = ManagedInstances.cancel_create(id, "admin")
+  end
+
+  test "cancellation refuses creation already eligible for agent dispatch" do
+    node = ready_node("dispatched-pilot")
+    id = Ecto.UUID.generate()
+
+    assert {:ok, operation, _} =
+             ManagedInstances.create(
+               %{
+                 "instance_id" => id,
+                 "node_id" => node.id,
+                 "name" => "Cafe",
+                 "short_name" => "dispatched-cafe"
+               },
+               "owner"
+             )
+
+    operation
+    |> Ecto.Changeset.change(status: "pending", progress: %{"stage" => "dns_ready"})
+    |> Repo.update!()
+
+    assert {:error, :not_cancellable} = ManagedInstances.cancel_create(id, "admin")
+    assert Repo.get!(Operation, operation.id).status == "pending"
+  end
+
+  test "creation preview shares normalization and reports short-name conflicts" do
+    assert {:error, :invalid_short_name} = ManagedInstances.validate_short_name("bad_name")
+    assert {:ok, "pizza-market"} = ManagedInstances.validate_short_name(" Pizza-Market ")
+    assert {:ok, _} = ManagedInstances.validate_short_name(String.duplicate("a", 57))
+
+    assert {:error, :invalid_short_name} =
+             ManagedInstances.validate_short_name(String.duplicate("a", 58))
+
+    assert {:ok, preview} =
+             ManagedInstances.preview(%{
+               "short_name" => " Pizza-Market ",
+               "site_hostname" => " Pizza.Example.COM. ",
+               "dns_mode" => "external"
+             })
+
+    assert preview.site_hostname == "pizza.example.com"
+    assert preview.api_hostname == "api-pizza-market.delivest.ru"
+    assert preview.media_hostname == "media-pizza-market.delivest.ru"
+    assert preview.dns_mode == "external"
+    assert preview.zone == nil
+
+    assert {:error, %{site_hostname: _}} =
+             ManagedInstances.preview(%{
+               "short_name" => "pizza-market",
+               "site_hostname" => "api-pizza-market.delivest.ru",
+               "dns_mode" => "external"
+             })
+
+    {:ok, _} =
+      Domains.create_domain(%{"hostname" => "taken.example.com", "dns_mode" => "external"})
+
+    assert {:error, %{site_hostname: _}} =
+             ManagedInstances.preview(%{
+               "short_name" => "pizza-market",
+               "site_hostname" => "taken.example.com",
+               "dns_mode" => "external"
+             })
+
+    assert {:error, %{zone: _}} =
+             ManagedInstances.preview(%{
+               "short_name" => "pizza-market",
+               "site_hostname" => "pizza.example.com",
+               "dns_mode" => "regru",
+               "zone" => "other.com"
+             })
+
+    node = ready_node("preview")
+
+    assert {:ok, operation, nil} =
+             ManagedInstances.create(
+               %{
+                 "instance_id" => Ecto.UUID.generate(),
+                 "node_id" => node.id,
+                 "name" => "Pizza",
+                 "short_name" => " Pizza-Market "
+               },
+               "owner"
+             )
+
+    assert {:error, :short_name_taken} = ManagedInstances.validate_short_name("pizza-market")
+    assert MapSet.member?(ManagedInstances.active_creation_instance_ids(), operation.instance_id)
+  end
+
+  test "same creation ID replays without catalog fetch or repeated TXT proof" do
+    node = ready_node("replay")
+    id = Ecto.UUID.generate()
+
+    attrs = %{
+      "instance_id" => id,
+      "node_id" => node.id,
+      "name" => "Cafe",
+      "short_name" => "cafe",
+      "site_hostname" => "cafe.example.com",
+      "dns_mode" => "external"
+    }
+
+    assert {:ok, operation, proof} = ManagedInstances.create(attrs, "owner")
+    assert is_binary(proof)
+
+    Req.Test.stub(Bastion.Http, fn conn -> Plug.Conn.send_resp(conn, 503, "unavailable") end)
+
+    assert {:ok, %Operation{id: same_id}, nil} = ManagedInstances.create(attrs, "owner")
+    assert same_id == operation.id
+
+    Repo.get!(Bastion.Instances.Instance, id)
+    |> Ecto.Changeset.change(name: "Renamed after creation")
+    |> Repo.update!()
+
+    assert {:ok, %Operation{id: ^same_id}, nil} = ManagedInstances.create(attrs, "owner")
+    assert length(Nodes.operations_for(id)) == 1
+    assert length(Domains.list_domains()) == 3
+    assert ManagedInstances.creation_operation(id, "owner").id == operation.id
+    assert ManagedInstances.creation_operation(id, "other") == nil
+
+    assert {:error, :already_registered} =
+             ManagedInstances.create(%{attrs | "name" => "Other"}, "owner")
+
+    assert {:error, :already_registered} = ManagedInstances.create(attrs, "other")
+
+    assert {:error, :already_registered} =
+             ManagedInstances.create(%{attrs | "node_id" => Ecto.UUID.generate()}, "owner")
   end
 
   test "existing domain and port cannot be reserved by a second franchise" do
@@ -168,6 +334,141 @@ defmodule Bastion.ManagedInstancesTest do
     assert Repo.get!(Operation, operation.id).status == "ok"
     assert Enum.all?(ManagedInstances.bindings(id), &(&1.state == "connected"))
     assert Repo.get!(Operation, operation.id).status == "ok"
+  end
+
+  test "creation publishes all three addresses before waiting for public DNS" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, []})
+    node = ready_node("publish-before-wait")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+
+    assert :waiting_dns = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+    assert_receive {:dns_add, {"delivest.ru", "cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_add, {"delivest.ru", "api-cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_add, {"delivest.ru", "media-cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_lookup, "cafe.delivest.ru"}
+    assert Repo.get!(Operation, operation.id).progress["stage"] == "waiting_dns"
+  end
+
+  test "creation publishes every A and AAAA record before DNS propagation checks" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+    ipv6 = "2001:4860:4860::8888"
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, ["8.8.8.8", ipv6]})
+    node = ready_node("dual-stack")
+
+    assert {:ok, _} =
+             Nodes.update_public_addresses(node, %{
+               "public_ipv4" => "8.8.8.8",
+               "public_ipv6" => ipv6
+             })
+
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+
+    assert :ok = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+
+    for subdomain <- ["cafe", "api-cafe", "media-cafe"] do
+      assert_receive {:dns_add, {"delivest.ru", ^subdomain, "A", "8.8.8.8"}}
+      assert_receive {:dns_add, {"delivest.ru", ^subdomain, "AAAA", ^ipv6}}
+    end
+
+    assert_receive {:dns_authoritative_lookup, "cafe.delivest.ru"}
+  end
+
+  test "partial DNS publication retries on the same operation before any lookup" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+    Application.put_env(:bastion, :test_dns_fail_add, {"delivest.ru", "api-cafe", "A", "8.8.8.8"})
+
+    node = ready_node("partial-publication")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+
+    assert {:error, :provider_unavailable} = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+    assert_receive {:dns_add, {"delivest.ru", "cafe", "A", "8.8.8.8"}}
+    assert_receive {:dns_add, {"delivest.ru", "api-cafe", "A", "8.8.8.8"}}
+    refute_receive {:dns_lookup, _}
+    assert Repo.get!(Operation, operation.id).progress["stage"] == "dns_error"
+
+    Application.delete_env(:bastion, :test_dns_fail_add)
+    assert :ok = ManagedInstances.advance(operation.id)
+    refute_receive {:dns_zone_checked, _}
+    assert Repo.get!(Operation, operation.id).status == "pending"
+    assert length(ManagedInstances.bindings(id)) == 3
+  end
+
+  test "correct existing record is preserved after confirming zone write access" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+
+    Application.put_env(:bastion, :test_dns_existing, [
+      {"delivest.ru", "cafe", "A", "8.8.8.8"}
+    ])
+
+    node = ready_node("existing-record")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+    assert :ok = ManagedInstances.advance(operation.id)
+    assert_receive {:dns_zone_checked, "delivest.ru"}
+
+    site = Enum.find(ManagedInstances.bindings(id), &(&1.purpose == "site"))
+    assert site.owned_records == %{}
+  end
+
+  test "authoritative and public DNS observations report different pending causes" do
+    Application.put_env(:bastion, :test_authoritative_addresses, {:ok, ["8.8.8.8"]})
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, []})
+
+    assert {:error,
+            {:dns_mismatch,
+             %{"reason" => "resolver_pending", "authoritative" => ["8.8.8.8"], "public" => []}}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(:bastion, :test_authoritative_addresses, {:ok, ["1.1.1.1"]})
+    Application.put_env(:bastion, :test_domain_addresses, {:ok, ["8.8.8.8"]})
+
+    assert {:error,
+            {:dns_mismatch,
+             %{
+               "reason" => "authoritative_mismatch",
+               "authoritative" => ["1.1.1.1"],
+               "public" => ["8.8.8.8"]
+             }}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(:bastion, :test_authoritative_addresses, {:ok, ["8.8.8.8"]})
+    Application.put_env(:bastion, :test_public_dns_status, {:error, :nxdomain})
+
+    assert {:error,
+            {:dns_mismatch, %{"reason" => "public_negative_cache", "public_status" => "nxdomain"}}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(:bastion, :test_authoritative_addresses, {:error, :timeout})
+    Application.put_env(:bastion, :test_public_dns_status, {:ok, ["8.8.8.8"]})
+
+    assert {:error,
+            {:dns_mismatch,
+             %{
+               "reason" => "authoritative_timeout",
+               "authoritative_status" => "timeout",
+               "public" => ["8.8.8.8"]
+             }}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
+
+    Application.put_env(
+      :bastion,
+      :test_authoritative_addresses,
+      {:error, :authoritative_nameserver_missing}
+    )
+
+    assert {:error, {:dns_mismatch, %{"reason" => "authoritative_lookup_failed"}}} =
+             Domains.PublicDNS.check_for_create("cafe.delivest.ru", "delivest.ru", ["8.8.8.8"])
   end
 
   test "prepared site requires recorded browser confirmation before one action activation" do

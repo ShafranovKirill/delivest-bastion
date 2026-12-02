@@ -87,10 +87,10 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, lv, html} = live(log_in(conn), ~p"/instances")
 
     assert html =~ "Pizza North"
-    assert has_element?(lv, "#managed-create-form")
-    assert has_element?(lv, "#managed-create-submit[disabled]")
+    assert has_element?(lv, "#managed-create-open")
+    refute has_element?(lv, "#managed-create-form")
     refute has_element?(lv, "#update-all")
-    assert has_element?(lv, "h1", "Франшизы")
+    refute has_element?(lv, "main h1", "Франшизы")
     assert has_element?(lv, "#instances thead th", "Админка")
     assert has_element?(lv, "#instances thead th", "Сайт")
 
@@ -122,7 +122,9 @@ defmodule BastionWeb.InstanceLiveTest do
     refute has_element?(lv, "#instances thead th", "Состояние")
   end
 
-  test "owner creates a managed franchise and can retry the same operation", %{conn: conn} do
+  test "owner creates a managed franchise once and recovers the same draft after reconnect", %{
+    conn: conn
+  } do
     {:ok, node, token} = Bastion.Nodes.create_node("pilot")
     {:ok, _, _} = Bastion.Nodes.register(token, 1)
     {:ok, _} = Bastion.Nodes.update_public_addresses(node, %{"public_ipv4" => "8.8.8.8"})
@@ -132,7 +134,10 @@ defmodule BastionWeb.InstanceLiveTest do
         "sample_id" => Ecto.UUID.generate(),
         "sampled_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
         "version" => "0.1.0",
-        "metrics" => %{},
+        "metrics" => %{
+          "memory" => %{"available_kb" => 262_144},
+          "disks" => [%{"free_kb" => 8_388_608}]
+        },
         "instances" => [],
         "infrastructure" => %{"ready" => true}
       })
@@ -155,28 +160,200 @@ defmodule BastionWeb.InstanceLiveTest do
     end)
 
     {:ok, view, _} = live(log_in(conn), ~p"/instances")
+    refute has_element?(view, "#managed-create-form")
+    view |> element("#managed-create-open") |> render_click()
+    draft_path = assert_patch(view)
     assert has_element?(view, "#managed-create-form")
-    refute has_element?(view, "#managed-create-submit[disabled]")
+    assert has_element?(view, "#managed-create-title", "Как называется франшиза?")
+    view |> form("#managed-create-form", franchise: %{"name" => "Cafe"}) |> render_submit()
+    assert has_element?(view, "#managed-create-title", "Какое короткое имя использовать?")
+    view |> form("#managed-create-form", franchise: %{"short_name" => "cafe"}) |> render_submit()
+    assert has_element?(view, "#managed-create-title", "На каком адресе открыть сайт?")
+    assert has_element?(view, "#managed-create-addresses dd", "api-cafe.delivest.ru")
+
+    view
+    |> form("#managed-create-form", franchise: %{"site_choice" => "subdomain"})
+    |> render_submit()
+
+    assert has_element?(view, "#managed-create-title", "На каком сервере разместить франшизу?")
+    assert has_element?(view, "#managed-create-node-#{node.id} dd", "8.0 ГиБ")
+    assert has_element?(view, "#managed-create-node-#{node.id} p", "Мало свободной RAM")
+    view |> form("#managed-create-form", franchise: %{"node_id" => node.id}) |> render_submit()
+    assert has_element?(view, "#managed-create-title", "Всё верно?")
+    assert has_element?(view, "#managed-create-addresses dd", "media-cafe.delivest.ru")
+
+    [token] =
+      view
+      |> render()
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("#managed-create-form input[name=draft_token]")
+      |> LazyHTML.attribute("value")
+
+    {:ok, reconnected, _} = live(log_in(conn), draft_path)
+    assert has_element?(reconnected, "#managed-create-title", "Как называется франшиза?")
+    render_change(reconnected, "create_recover", %{"draft_token" => token})
+    assert has_element?(reconnected, "#managed-create-title", "Всё верно?")
+    assert has_element?(reconnected, "#managed-create-addresses dd", "cafe.delivest.ru")
+
+    view |> form("#managed-create-form") |> render_submit()
+    {"/instances/" <> id, _flash} = assert_redirect(view)
+    reconnected |> form("#managed-create-form") |> render_submit()
+    assert_redirect(reconnected, ~p"/instances/#{id}")
+    assert {:error, {:redirect, %{to: target}}} = live(log_in(conn), draft_path)
+    assert target == ~p"/instances/#{id}"
+    assert Enum.map(Instances.list_instances(), & &1.id) == [id]
+
+    {:ok, show, _} = live(log_in(conn), ~p"/instances/#{id}")
+    assert has_element?(show, "#managed-creation")
+    assert has_element?(show, "#managed-retry-create")
+    assert has_element?(show, "#managed-cancel-create[data-confirm*='DNS-записи останутся']")
+    show |> element("#managed-retry-create") |> render_click()
+    assert length(Bastion.Nodes.operations_for(id)) == 1
+    show |> element("#managed-cancel-create") |> render_click()
+    assert has_element?(show, "#managed-creation", "отменена")
+    refute has_element?(show, "#managed-retry-create")
+    refute has_element?(show, "#managed-cancel-create")
+    refute has_element?(show, "#managed-cleanup")
+  end
+
+  test "creation wizard validates each answer and confirms discarding a draft", %{conn: conn} do
+    {:ok, view, _} = live(log_in(conn), ~p"/instances")
+    view |> element("#managed-create-open") |> render_click()
+
+    view |> form("#managed-create-form", franchise: %{"name" => ""}) |> render_submit()
+    assert has_element?(view, "#managed-create-error", "Укажите название")
+
+    view |> form("#managed-create-form", franchise: %{"name" => "Cafe"}) |> render_submit()
+
+    view
+    |> form("#managed-create-form", franchise: %{"short_name" => "invalid slug"})
+    |> render_submit()
+
+    assert has_element?(view, "#managed-create-error", "короткое имя")
+
+    {:ok, _} = Bastion.Domains.create_domain(%{hostname: "api-cafe.delivest.ru"})
+    view |> form("#managed-create-form", franchise: %{"short_name" => "cafe"}) |> render_submit()
+    assert has_element?(view, "#managed-create-error", "Короткое имя уже занято")
+
+    view |> element("button[phx-click='create_cancel']", "Отмена") |> render_click()
+    assert has_element?(view, "#managed-create-cancel-confirm")
+    view |> element("button[phx-click='create_keep']") |> render_click()
+    refute has_element?(view, "#managed-create-cancel-confirm")
+    assert has_element?(view, "#managed-create-title", "Какое короткое имя использовать?")
+
+    view |> element("button[phx-click='create_cancel']", "Отмена") |> render_click()
+    view |> element("button[phx-click='create_discard']") |> render_click()
+    refute has_element?(view, "#managed-create-form")
+    assert Bastion.Instances.list_instances() == []
+  end
+
+  test "creation wizard keeps answers when going back and validates custom domains", %{conn: conn} do
+    {:ok, view, _} = live(log_in(conn), ~p"/instances")
+    view |> element("#managed-create-open") |> render_click()
+    view |> form("#managed-create-form", franchise: %{"name" => "Cafe"}) |> render_submit()
+    view |> form("#managed-create-form", franchise: %{"short_name" => "cafe"}) |> render_submit()
+
+    view
+    |> form("#managed-create-form", franchise: %{"site_choice" => "custom"})
+    |> render_change()
+
+    view
+    |> form("#managed-create-form", franchise: %{"dns_mode" => "regru"})
+    |> render_change()
 
     view
     |> form("#managed-create-form",
       franchise: %{
-        "name" => "Cafe",
-        "short_name" => "cafe",
-        "node_id" => node.id,
-        "site_hostname" => "",
+        "site_choice" => "custom",
+        "site_hostname" => "shop.example.com",
         "dns_mode" => "regru",
         "zone" => "delivest.ru"
       }
     )
     |> render_submit()
 
-    {"/instances/" <> id, _flash} = assert_redirect(view)
-    {:ok, show, _} = live(log_in(conn), ~p"/instances/#{id}")
-    assert has_element?(show, "#managed-creation")
-    assert has_element?(show, "#managed-retry-create")
-    show |> element("#managed-retry-create") |> render_click()
-    assert length(Bastion.Nodes.operations_for(id)) == 1
+    assert has_element?(view, "#managed-create-error", "Проверьте адрес")
+
+    view
+    |> form("#managed-create-form",
+      franchise: %{"site_choice" => "custom", "zone" => "example.com"}
+    )
+    |> render_submit()
+
+    assert has_element?(view, "#managed-create-title", "На каком сервере")
+    assert has_element?(view, "#managed-create-no-server a[href='/nodes']", "Серверы")
+    assert has_element?(view, "#managed-create-submit[disabled]")
+    view |> element("button[phx-click='create_back']") |> render_click()
+    assert has_element?(view, "input[name='franchise[site_hostname]'][value='shop.example.com']")
+    assert has_element?(view, "input[name='franchise[zone]'][value='example.com']")
+
+    view
+    |> form("#managed-create-form", franchise: %{"dns_mode" => "external"})
+    |> render_change()
+
+    refute has_element?(view, "#franchise_zone")
+    assert has_element?(view, "#managed-create-addresses dd", "shop.example.com")
+    assert has_element?(view, "#managed-create-addresses dd", "api-cafe.delivest.ru")
+    assert has_element?(view, "#managed-create-form p", "TXT")
+  end
+
+  test "server column distinguishes Agent, creation, missing and active placement", %{conn: conn} do
+    legacy = instance_fixture()
+    {:ok, node, _} = Bastion.Nodes.create_node("Сервер Восток")
+
+    creating_id = Ecto.UUID.generate()
+
+    {:ok, placement} =
+      Bastion.Nodes.prepare_instance(
+        node.id,
+        creating_id,
+        "Новая франшиза",
+        %{},
+        "new-cafe",
+        18081
+      )
+
+    placement
+    |> Ecto.Changeset.change(state: "reserved")
+    |> Bastion.Repo.update!()
+
+    Bastion.Repo.insert!(%Bastion.Nodes.Operation{
+      instance_id: creating_id,
+      node_id: node.id,
+      placement_id: placement.id,
+      placement_revision: placement.revision,
+      action: "instance_create",
+      status: "waiting_external"
+    })
+
+    unassigned =
+      Bastion.Repo.insert!(%Bastion.Instances.Instance{
+        id: Ecto.UUID.generate(),
+        name: "Без сервера",
+        transport: "node"
+      })
+
+    assigned_id = Ecto.UUID.generate()
+
+    {:ok, _placement} =
+      Bastion.Nodes.prepare_instance(node.id, assigned_id, "Размещена", %{}, "placed", 18080)
+
+    {:ok, view, _} = live(log_in(conn), ~p"/instances")
+
+    assert has_element?(
+             view,
+             "#instance-server-#{legacy.id} span[title*='Agent']",
+             "Вне управления Bastion"
+           )
+
+    assert has_element?(view, "#instance-server-#{creating_id}", "Размещение готовится")
+    assert has_element?(view, "#instance-server-#{unassigned.id}", "Сервер не назначен")
+
+    assert has_element?(
+             view,
+             "#instance-server-#{assigned_id} a[href='/nodes/#{node.id}']",
+             "Сервер Восток"
+           )
   end
 
   test "owner confirms a prepared browser route and starts primary switch", %{conn: conn} do

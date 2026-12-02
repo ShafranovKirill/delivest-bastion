@@ -7,12 +7,90 @@ defmodule Bastion.ManagedInstances do
   alias Bastion.Instances.Instance
   alias Bastion.Nodes.Operation
 
-  @slug ~r/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/
+  @slug ~r/\A[a-z0-9](?:[a-z0-9-]{0,55}[a-z0-9])?\z/
+  @short_name_rules "От 1 до 57 латинских букв, цифр или дефисов. Начало и конец — буква или цифра."
+
+  def short_name_rules, do: @short_name_rules
+
+  def validate_short_name(short_name) do
+    short = short_name |> to_string() |> String.trim() |> String.downcase()
+
+    cond do
+      not Regex.match?(@slug, short) ->
+        {:error, :invalid_short_name}
+
+      Repo.exists?(
+        from d in Domain,
+          where:
+            d.hostname in ^[
+              "#{short}.delivest.ru",
+              "api-#{short}.delivest.ru",
+              "media-#{short}.delivest.ru"
+            ]
+      ) ->
+        {:error, :short_name_taken}
+
+      true ->
+        {:ok, short}
+    end
+  end
+
+  def preview(attrs) when is_map(attrs) do
+    with {:ok, short} <- validate_short_name(attrs["short_name"]),
+         {:ok, hosts} <- normalize_hosts(attrs, short, true) do
+      {:ok,
+       %{
+         short_name: short,
+         site_hostname: hosts.site,
+         api_hostname: hosts.api,
+         media_hostname: hosts.media,
+         dns_mode: hosts.mode,
+         zone: hosts.zone
+       }}
+    else
+      {:error, :invalid_short_name} -> {:error, %{short_name: @short_name_rules}}
+      {:error, :short_name_taken} -> {:error, %{short_name: "Короткое имя уже занято"}}
+      {:error, field, message} -> {:error, %{field => message}}
+    end
+  end
+
+  def preview(_), do: {:error, %{short_name: @short_name_rules}}
+
+  def creation_operation(instance_id, actor) do
+    with {:ok, id} <- Ecto.UUID.cast(instance_id) do
+      Repo.one(
+        from o in Operation,
+          where:
+            o.instance_id == ^id and o.action == "instance_create" and
+              o.requested_by == ^to_string(actor),
+          order_by: [desc: o.inserted_at],
+          limit: 1
+      )
+    else
+      _ -> nil
+    end
+  end
+
+  def active_creation_instance_ids do
+    Repo.all(
+      from o in Operation,
+        where:
+          o.action == "instance_create" and
+            o.status in ["pending", "running", "waiting_external", "unknown"],
+        select: o.instance_id
+    )
+    |> MapSet.new()
+  end
 
   def create(attrs, actor) when is_map(attrs) do
     with {:ok, attrs} <- normalize(attrs),
+         nil <- existing_creation(attrs, actor),
          {:ok, release} <- Bastion.Releases.Managed.latest() do
       reserve(attrs, release, actor)
+    else
+      {:replay, operation} -> {:ok, operation, nil}
+      {:conflict, reason} -> {:error, reason}
+      other -> other
     end
   end
 
@@ -21,6 +99,18 @@ defmodule Bastion.ManagedInstances do
   defp normalize(attrs) do
     short = attrs["short_name"] |> to_string() |> String.trim() |> String.downcase()
     name = attrs["name"] |> to_string() |> String.trim()
+
+    with true <- Regex.match?(@slug, short) and byte_size(name) in 1..255,
+         {:ok, hosts} <- normalize_hosts(attrs, short),
+         {:ok, id} <- Ecto.UUID.cast(attrs["instance_id"]),
+         {:ok, node_id} <- Ecto.UUID.cast(attrs["node_id"]) do
+      {:ok, Map.merge(hosts, %{id: id, node_id: node_id, short: short, name: name})}
+    else
+      _ -> {:error, :invalid_input}
+    end
+  end
+
+  defp normalize_hosts(attrs, short, check_conflict? \\ false) do
     site = attrs["site_hostname"]
 
     site =
@@ -30,32 +120,105 @@ defmodule Bastion.ManagedInstances do
 
     mode = if site == short <> ".delivest.ru", do: "regru", else: attrs["dns_mode"]
     zone = if mode == "regru", do: Domain.normalize(attrs["zone"] || "delivest.ru"), else: nil
+    api = "api-#{short}.delivest.ru"
+    media = "media-#{short}.delivest.ru"
+    changeset = Domain.changeset(%Domain{}, %{hostname: site, dns_mode: mode, zone: zone})
 
-    with true <- Regex.match?(@slug, short) and byte_size(name) in 1..255,
-         true <- mode in ~w(regru external),
-         true <-
-           Domain.changeset(%Domain{}, %{hostname: site, dns_mode: mode, zone: zone}).valid?,
-         {:ok, id} <- Ecto.UUID.cast(attrs["instance_id"]),
-         {:ok, node_id} <- Ecto.UUID.cast(attrs["node_id"]) do
-      {:ok,
-       %{
-         id: id,
-         node_id: node_id,
-         short: short,
-         name: name,
-         site: site,
-         mode: mode,
-         zone: zone,
-         api: "api-#{short}.delivest.ru",
-         media: "media-#{short}.delivest.ru"
-       }}
-    else
-      _ -> {:error, :invalid_input}
+    cond do
+      mode not in ~w(regru external) ->
+        {:error, :dns_mode, "Выберите поддерживаемый режим DNS"}
+
+      not changeset.valid? ->
+        {field, _} = List.first(changeset.errors)
+        {:error, field, "Проверьте адрес и зону DNS"}
+
+      site in [api, media] ->
+        {:error, :site_hostname, "Адрес витрины должен отличаться от адресов API и медиа"}
+
+      check_conflict? and Repo.exists?(from d in Domain, where: d.hostname == ^site) ->
+        {:error, :site_hostname, "Адрес уже добавлен в Bastion"}
+
+      true ->
+        {:ok,
+         %{
+           site: site,
+           mode: mode,
+           zone: zone,
+           api: api,
+           media: media
+         }}
     end
+  end
+
+  defp existing_creation(attrs, actor) do
+    case Repo.get(Instance, attrs.id) do
+      nil ->
+        nil
+
+      %Instance{transport: "node"} ->
+        operation =
+          Repo.one(
+            from o in Operation,
+              where: o.instance_id == ^attrs.id and o.action == "instance_create",
+              order_by: [desc: o.inserted_at],
+              limit: 1
+          )
+
+        key = creation_key(attrs)
+
+        same_request? =
+          Repo.exists?(
+            from o in Operation,
+              where:
+                o.instance_id == ^attrs.id and o.action == "instance_create" and
+                  o.request_key == ^key
+          )
+
+        cond do
+          operation && operation.progress["stage"] == "cancelled" ->
+            {:conflict, :creation_cancelled}
+
+          operation && operation.requested_by == to_string(actor) &&
+            operation.node_id == attrs.node_id && same_request? ->
+            {:replay, operation}
+
+          true ->
+            {:conflict, :already_registered}
+        end
+
+      _ ->
+        {:conflict, :already_registered}
+    end
+  end
+
+  defp creation_key(attrs) do
+    [
+      attrs.id,
+      attrs.node_id,
+      attrs.name,
+      attrs.short,
+      attrs.site,
+      attrs.mode,
+      attrs.zone,
+      attrs.api,
+      attrs.media
+    ]
+    |> :erlang.term_to_binary()
+    |> then(&:crypto.hash(:sha256, &1))
+    |> Base.encode16(case: :lower)
+    |> then(&("create:" <> &1))
   end
 
   defp reserve(attrs, release, actor) do
     Repo.transaction(fn ->
+      Repo.query!("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [attrs.id])
+
+      case existing_creation(attrs, actor) do
+        {:replay, operation} -> Repo.rollback({:replay, operation})
+        {:conflict, reason} -> Repo.rollback(reason)
+        nil -> :ok
+      end
+
       node =
         Repo.one(from n in Nodes.Node, where: n.id == ^attrs.node_id, lock: "FOR UPDATE") ||
           Repo.rollback(:node_not_found)
@@ -118,6 +281,7 @@ defmodule Bastion.ManagedInstances do
       operation =
         operation
         |> Ecto.Changeset.change(
+          request_key: creation_key(attrs),
           status: "waiting_external",
           progress: %{"stage" => "waiting_dns"}
         )
@@ -129,6 +293,9 @@ defmodule Bastion.ManagedInstances do
       {:ok, {_placement, operation, proof}} ->
         enqueue(operation.id)
         {:ok, operation, proof}
+
+      {:error, {:replay, operation}} ->
+        {:ok, operation, nil}
 
       error ->
         error
@@ -179,6 +346,9 @@ defmodule Bastion.ManagedInstances do
         Nodes.dispatch_operation(operation)
         {:ok, operation}
 
+      %Operation{status: "error", progress: %{"stage" => "cancelled"}} ->
+        {:error, :creation_cancelled}
+
       %Operation{status: "error"} = operation ->
         with {:ok, resumed} <-
                Nodes.queue_deferred(
@@ -200,6 +370,52 @@ defmodule Bastion.ManagedInstances do
 
       _ ->
         {:error, :not_retryable}
+    end
+  end
+
+  def cancel_create(instance_id, actor) do
+    with {:ok, id} <- Ecto.UUID.cast(instance_id),
+         %Operation{id: operation_id} <-
+           Repo.one(
+             from(o in Operation,
+               where: o.instance_id == ^id and o.action == "instance_create",
+               order_by: [desc: o.inserted_at],
+               limit: 1
+             )
+           ) do
+      :global.trans({{__MODULE__, operation_id}, self()}, fn ->
+        Repo.transaction(fn ->
+          case Repo.one(
+                 from(o in Operation,
+                   where: o.id == ^operation_id and o.instance_id == ^id,
+                   lock: "FOR UPDATE"
+                 )
+               ) do
+            %Operation{status: "waiting_external", progress: %{"stage" => stage}} = operation
+            when stage in ["waiting_dns", "dns_error"] ->
+              operation
+              |> Ecto.Changeset.change(
+                status: "error",
+                progress:
+                  operation.progress
+                  |> Map.put("stage", "cancelled")
+                  |> Map.put("cancelled_by", to_string(actor)),
+                result: %{"reason" => "cancelled_before_dispatch"},
+                finished_at: DateTime.utc_now()
+              )
+              |> Repo.update!()
+
+            _ ->
+              Repo.rollback(:not_cancellable)
+          end
+        end)
+      end)
+      |> tap(fn
+        {:ok, _} -> Phoenix.PubSub.broadcast(Bastion.PubSub, "managed_nodes", :nodes_updated)
+        _ -> :ok
+      end)
+    else
+      _ -> {:error, :not_cancellable}
     end
   end
 
@@ -232,12 +448,47 @@ defmodule Bastion.ManagedInstances do
             Enum.map(~w(site_binding_id api_binding_id media_binding_id), &operation.args[&1])
           )
 
-        case Enum.reduce_while(ids, :ok, fn id, _ ->
-               case Domains.ensure_dns_for_create(id) do
-                 :ok -> {:cont, :ok}
-                 error -> {:halt, error}
-               end
-             end) do
+        zone_result =
+          if operation.progress["zone_access_confirmed"],
+            do: :ok,
+            else: Domains.confirm_managed_zone_access(ids)
+
+        operation =
+          if zone_result == :ok and operation.progress["zone_access_confirmed"] != true do
+            operation
+            |> Ecto.Changeset.change(
+              progress: Map.put(operation.progress, "zone_access_confirmed", true)
+            )
+            |> Repo.update!()
+          else
+            operation
+          end
+
+        publish_result =
+          if zone_result == :ok do
+            Enum.reduce_while(ids, :ok, fn id, _ ->
+              case Domains.publish_dns_for_create(id) do
+                :ok -> {:cont, :ok}
+                error -> {:halt, error}
+              end
+            end)
+          else
+            zone_result
+          end
+
+        result =
+          if publish_result == :ok do
+            Enum.reduce_while(ids, :ok, fn id, _ ->
+              case Domains.check_dns_for_create(id) do
+                :ok -> {:cont, :ok}
+                error -> {:halt, error}
+              end
+            end)
+          else
+            publish_result
+          end
+
+        case result do
           :ok ->
             operation
             |> Ecto.Changeset.change(status: "pending", progress: %{"stage" => "dns_ready"})
@@ -259,7 +510,9 @@ defmodule Bastion.ManagedInstances do
   end
 
   defp record_wait(operation, stage, reason \\ nil) do
-    progress = %{"stage" => stage}
+    progress =
+      operation.progress |> Map.take(["zone_access_confirmed"]) |> Map.put("stage", stage)
+
     progress = if reason, do: Map.put(progress, "reason", inspect(reason)), else: progress
     operation |> Ecto.Changeset.change(progress: progress) |> Repo.update!()
   end
@@ -270,13 +523,14 @@ defmodule Bastion.ManagedInstances do
   def bindings(instance_id), do: Domains.bindings_for(instance_id)
 
   def request_cleanup(instance_id, actor) do
-    with %Operation{status: "error"} <-
+    with %Operation{status: "error"} = creation <-
            Repo.one(
              from o in Operation,
                where: o.instance_id == ^instance_id and o.action == "instance_create",
                order_by: [desc: o.inserted_at],
                limit: 1
            ),
+         true <- creation.progress["stage"] != "cancelled",
          {:ok, operation} <-
            Nodes.queue(instance_id, "instance_cleanup", actor, %{
              "confirm_instance_id" => instance_id,

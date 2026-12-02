@@ -6,7 +6,7 @@ defmodule BastionWeb.OperationsLive do
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket), do: Nodes.subscribe()
-    {:ok, socket |> assign(page_title: "Операции") |> load()}
+    {:ok, socket |> assign(page_title: "Журнал операций") |> load()}
   end
 
   @impl true
@@ -17,8 +17,12 @@ defmodule BastionWeb.OperationsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
-      <h1 class="text-2xl font-bold">Журнал операций</h1>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/operations"
+    >
       <div class="overflow-x-auto rounded-xl border border-base-300 bg-base-100">
         <table class="table" id="operations">
           <thead>

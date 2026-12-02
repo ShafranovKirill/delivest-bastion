@@ -7,7 +7,26 @@ defmodule Bastion.SnapshotsTest do
 
   alias Bastion.{Backups, Instances, Repo, Snapshots}
   alias Bastion.Snapshots.{Archive, Snapshot, Verifier}
+  alias Bastion.ManagedSnapshots
   alias BastionWeb.Presence
+
+  test "snapshot schedules do not collide with other workers or each other" do
+    {:ok, unrelated} =
+      Oban.insert(Oban.Job.new(%{}, worker: "Bastion.Metrics.PruneWorker", queue: "backups"))
+
+    {:ok, full} = Oban.insert(Snapshots.Worker.new(%{}))
+    {:ok, managed} = Oban.insert(ManagedSnapshots.Worker.new(%{}))
+    {:ok, database} = Oban.insert(ManagedSnapshots.DatabaseWorker.new(%{}))
+
+    assert Enum.uniq([unrelated.id, full.id, managed.id, database.id]) |> length() == 4
+
+    for worker <- [Snapshots.Worker, ManagedSnapshots.Worker, ManagedSnapshots.DatabaseWorker] do
+      {:ok, first} = Oban.insert(worker.new(%{instance_id: "same-instance"}))
+      {:ok, duplicate} = Oban.insert(worker.new(%{instance_id: "same-instance"}))
+      assert duplicate.id == first.id
+      assert duplicate.conflict?
+    end
+  end
 
   setup do
     test_pid = self()

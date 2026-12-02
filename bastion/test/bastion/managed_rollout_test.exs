@@ -70,6 +70,41 @@ defmodule Bastion.ManagedRolloutTest do
     assert Enum.find(paused.items, &(&1.instance_id == second_id)).operation_id == nil
   end
 
+  test "all scope selects only eligible managed installations" do
+    {_first_node, first_id} = installation("all-first", 18100)
+    {_second_node, second_id} = installation("all-second", 18101)
+    {_installed_node, installed_id} = installation("all-installed", 18102)
+    {maintenance_node, maintenance_id} = installation("all-maintenance", 18103)
+
+    Nodes.placement_for(installed_id)
+    |> Ecto.Changeset.change(observed_release: "9.0.0")
+    |> Repo.update!()
+
+    maintenance_node |> Ecto.Changeset.change(maintenance: true) |> Repo.update!()
+
+    assert {:ok, targets} = ManagedRollout.eligible_targets(@release)
+    assert Enum.map(targets, & &1.id) |> Enum.sort() == Enum.sort([first_id, second_id])
+
+    assert {:ok, rollout} = ManagedRollout.start([], second_id, "admin", @release)
+
+    assert Enum.map(rollout.items, & &1.instance_id) |> Enum.sort() ==
+             Enum.sort([first_id, second_id])
+
+    refute Enum.any?(rollout.items, &(&1.instance_id == maintenance_id))
+  end
+
+  test "a paused queue blocks a second rollout" do
+    {_node, first_id} = installation("paused-first", 18104)
+    {_node, second_id} = installation("paused-second", 18105)
+    assert {:ok, rollout} = ManagedRollout.start([first_id], first_id, "admin", @release)
+    assert {:ok, _} = ManagedRollout.pause(rollout.id, "admin")
+
+    assert {:error, :already_running} =
+             ManagedRollout.start([second_id], second_id, "admin", @release)
+
+    assert Repo.aggregate(Bastion.ManagedRollout.Rollout, :count) == 1
+  end
+
   test "rollout pauses when its first installation already has a command" do
     {_node, first_id} = installation("busy", 18082)
     assert {:ok, rollout} = ManagedRollout.start([first_id], first_id, "admin", @release)
