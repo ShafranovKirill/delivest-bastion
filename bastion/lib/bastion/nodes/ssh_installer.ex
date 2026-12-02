@@ -112,7 +112,8 @@ defmodule Bastion.Nodes.SshInstaller do
                  ssh_args,
                  bootstrap_command(node, config, ssh.login),
                  token <> "\n",
-                 node.id
+                 node.id,
+                 attrs["operation_id"]
                ) do
           :ok
         end
@@ -256,7 +257,7 @@ defmodule Bastion.Nodes.SshInstaller do
 
   defp q(value), do: "'" <> String.replace(value, "'", "'\"'\"'") <> "'"
 
-  defp remote(program, args, command, input, node_id \\ nil) do
+  defp remote(program, args, command, input, node_id \\ nil, operation_id \\ nil) do
     case System.find_executable(program) do
       nil ->
         {:error, :ssh_client_missing}
@@ -271,26 +272,32 @@ defmodule Bastion.Nodes.SshInstaller do
           ])
 
         if input != "", do: Port.command(port, input)
-        receive_result(port, System.monotonic_time(:millisecond) + 1_200_000, node_id)
+
+        receive_result(
+          port,
+          System.monotonic_time(:millisecond) + 1_200_000,
+          node_id,
+          operation_id
+        )
     end
   end
 
-  defp receive_result(port, deadline, node_id) do
+  defp receive_result(port, deadline, node_id, operation_id) do
     remaining = max(0, deadline - System.monotonic_time(:millisecond))
 
     receive do
       {^port, {:data, output}} ->
-        if node_id do
+        if node_id && operation_id do
           for [_, stage] <-
                 Regex.scan(
                   ~r/STAGE=(preflight|download|packages|release|systemd|registration|ready)/,
                   output
                 ) do
-            Bastion.Nodes.install_stage(node_id, stage)
+            Bastion.Nodes.install_stage(node_id, operation_id, stage)
           end
         end
 
-        receive_result(port, deadline, node_id)
+        receive_result(port, deadline, node_id, operation_id)
 
       {^port, {:exit_status, 0}} ->
         :ok
