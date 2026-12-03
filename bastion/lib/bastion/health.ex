@@ -35,6 +35,8 @@ defmodule Bastion.Health do
   end
 
   defp managed_health(instance, now) do
+    warnings = certificate_warnings(instance, now)
+
     external =
       for {kind, check} <- instance.external || %{},
           Fleet.public_state(instance, kind, now) == :down,
@@ -54,8 +56,8 @@ defmodule Bastion.Health do
           Fleet.public_state(instance, "api", now) == :unknown ->
         %{level: :unknown, problems: ["нет свежей внешней проверки"]}
 
-      warnings(instance, now) != [] ->
-        %{level: :warning, problems: warnings(instance, now)}
+      warnings != [] ->
+        %{level: :warning, problems: warnings}
 
       true ->
         %{level: :ok, problems: []}
@@ -99,14 +101,6 @@ defmodule Bastion.Health do
           []
       end
 
-    certs =
-      for {kind, %{"cert_expires_at" => expires}} when is_binary(expires) <-
-            instance.external || %{},
-          {:ok, expires, _} <- [DateTime.from_iso8601(expires)],
-          days = DateTime.diff(expires, now, :day),
-          days < @cert_warning_days,
-          do: "сертификат #{label(kind)} истекает через #{max(days, 0)} дн."
-
     stale =
       if instance.online and stale?(instance, now), do: ["нет свежих данных от агента"], else: []
 
@@ -119,7 +113,16 @@ defmodule Bastion.Health do
           []
       end
 
-    disk ++ certs ++ env ++ stale
+    disk ++ certificate_warnings(instance, now) ++ env ++ stale
+  end
+
+  defp certificate_warnings(instance, now) do
+    for {kind, %{"cert_expires_at" => expires}} when is_binary(expires) <-
+          instance.external || %{},
+        {:ok, expires, _} <- [DateTime.from_iso8601(expires)],
+        days = DateTime.diff(expires, now, :day),
+        days < @cert_warning_days,
+        do: "сертификат #{label(kind)} истекает через #{max(days, 0)} дн."
   end
 
   defp label("api"), do: "API"
