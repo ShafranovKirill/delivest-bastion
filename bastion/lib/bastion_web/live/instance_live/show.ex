@@ -20,7 +20,8 @@ defmodule BastionWeb.InstanceLive.Show do
     Nodes,
     ManagedInstances,
     ManagedUpdates,
-    Domains
+    Domains,
+    MobileRegistry
   }
 
   alias BastionWeb.Presence
@@ -124,6 +125,13 @@ defmodule BastionWeb.InstanceLive.Show do
       end
 
     {:noreply, socket}
+  end
+
+  def handle_event("mobile_registry_reconcile", _params, socket) do
+    case Nodes.request_mobile_registry(socket.assigns.instance.id) do
+      :ok -> {:noreply, put_flash(socket, :info, "Запрошена сверка мобильного реестра")}
+      _ -> {:noreply, put_flash(socket, :error, "Нет активного размещения")}
+    end
   end
 
   @impl true
@@ -315,6 +323,28 @@ defmodule BastionWeb.InstanceLive.Show do
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Повтор невозможен: #{inspect(reason)}")}
+    end
+  end
+
+  def handle_event("managed_cancel_create", _, socket) do
+    case ManagedInstances.cancel_create(
+           socket.assigns.instance.id,
+           socket.assigns.current_admin
+         ) do
+      {:ok, _} ->
+        {:noreply,
+         socket
+         |> reload()
+         |> put_flash(
+           :info,
+           "Заявка отменена до отправки команды агенту. Франшиза и DNS-записи сохранены"
+         )}
+
+      {:error, _reason} ->
+        {:noreply,
+         socket
+         |> reload()
+         |> put_flash(:error, "Заявку уже нельзя отменить. Карточка обновлена")}
     end
   end
 
@@ -729,6 +759,7 @@ defmodule BastionWeb.InstanceLive.Show do
       last_update_command: Instances.last_update_command(instance.id),
       maintenance_windows: Maintenance.windows(instance),
       node_placement: Nodes.placement_for(instance.id),
+      mobile_registry: MobileRegistry.get(instance.id),
       node_operations: Nodes.operations_for(instance.id),
       domain_bindings:
         if(instance.transport == "node", do: ManagedInstances.bindings(instance.id), else: [])
@@ -905,7 +936,12 @@ defmodule BastionWeb.InstanceLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/instances"
+    >
       <.link
         navigate={~p"/instances"}
         class="inline-flex items-center gap-1 text-sm text-base-content/60 hover:text-base-content"
@@ -913,14 +949,7 @@ defmodule BastionWeb.InstanceLive.Show do
         <.icon name="hero-arrow-left" class="size-4" /> Все франшизы
       </.link>
 
-      <div class="flex flex-wrap items-start justify-between gap-5">
-        <div class="space-y-1">
-          <div class="flex items-center gap-3">
-            <h1 class="text-2xl font-bold">{@instance.name}</h1>
-            <.site_status instance={@instance} level={@health.level} />
-          </div>
-        </div>
-      </div>
+      <.site_status instance={@instance} level={@health.level} />
 
       <section
         :if={@instance.transport == "node"}
@@ -943,6 +972,54 @@ defmodule BastionWeb.InstanceLive.Show do
                                                                                                                @managed_latest.version) ||
             "нет данных"}
         </p>
+        <div id="mobile-registry-card" class="rounded-lg border border-base-300 p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-semibold">Мобильные приложения</h3>
+            <button
+              id="mobile-registry-reconcile"
+              type="button"
+              class="btn btn-xs"
+              phx-click="mobile_registry_reconcile"
+            >Сверить</button>
+          </div>
+          <p id="mobile-registry-status" class="text-sm text-base-content/70">
+            {mobile_registry_status(MobileRegistry.status(@mobile_registry, @node_placement))}
+          </p>
+          <p
+            :if={@mobile_registry && @mobile_registry.received_at}
+            class="text-xs text-base-content/60"
+          >
+            Ревизия {@mobile_registry.registry_revision} · получено {datetime(
+              @mobile_registry.received_at
+            )} · наблюдалось {datetime(@mobile_registry.observed_at)}
+          </p>
+          <p
+            :if={
+              @mobile_registry && @mobile_registry.received_at && @mobile_registry.applications == []
+            }
+            id="mobile-registry-empty"
+            class="text-sm"
+          >
+            Регистраций нет
+          </p>
+          <div
+            :for={app <- (@mobile_registry && @mobile_registry.applications) || []}
+            id={"mobile-app-#{app["app_id"]}"}
+            class="border-t border-base-200 pt-3 text-sm space-y-1"
+          >
+            <p class="font-medium">{app["brand"]} · Android · {app["environment"]}</p>
+            <p class="font-mono text-xs">{app["app_id"]} · {app["application_id"]}</p>
+            <p>API: {app["api_domain"]} · контракт v{app["api_contract_version"]}</p>
+            <p>Подтверждённая публикация: {app["published_version"] || "нет данных"}</p>
+            <a
+              :if={app["rustore_url"]}
+              href={app["rustore_url"]}
+              target="_blank"
+              rel="noopener noreferrer"
+              class="link"
+            >RuStore</a>
+          </div>
+        </div>
         <div :if={@node_placement} class="flex flex-wrap gap-2">
           <.link id="move-franchise" navigate={~p"/instances/#{@instance.id}/move"} class="btn btn-sm">Перенести</.link>
           <button
@@ -1122,19 +1199,35 @@ defmodule BastionWeb.InstanceLive.Show do
           Диагностика: {diagnostics.status} · {inspect(diagnostics.result)}
         </div>
         <div id="managed-creation" class="rounded-lg bg-base-200 p-3 text-sm space-y-2">
+          <% creation = Enum.find(@node_operations, &(&1.action == "instance_create")) %>
           <p>
-            Релиз: {@instance.desired_release || "не выбран"}. Создание: {case Enum.find(
-                                                                                 @node_operations,
-                                                                                 &(&1.action ==
-                                                                                     "instance_create")
-                                                                               ) do
+            Релиз: {@instance.desired_release || "не выбран"}. Создание: {case creation do
               nil -> "не начато"
+              %{progress: %{"stage" => "cancelled"}} -> "отменена"
               op -> op.progress["stage"] || op.status
             end}.
           </p>
           <div class="flex gap-2">
-            <button id="managed-retry-create" class="btn btn-sm" phx-click="managed_retry_create">Повторить создание</button>
             <button
+              :if={creation && creation.progress["stage"] != "cancelled"}
+              id="managed-retry-create"
+              class="btn btn-sm"
+              phx-click="managed_retry_create"
+            >Повторить создание</button>
+            <button
+              :if={
+                creation && creation.status == "waiting_external" &&
+                  creation.progress["stage"] in ~w(waiting_dns dns_error)
+              }
+              id="managed-cancel-create"
+              class="btn btn-sm btn-warning"
+              phx-click="managed_cancel_create"
+              data-confirm="Отменить заявку до отправки команды агенту? Франшиза, размещение и DNS-записи останутся."
+            >Отменить заявку</button>
+            <button
+              :if={
+                creation && creation.status == "error" && creation.progress["stage"] != "cancelled"
+              }
               id="managed-cleanup"
               class="btn btn-sm btn-outline"
               phx-click="managed_cleanup"
@@ -2502,4 +2595,10 @@ defmodule BastionWeb.InstanceLive.Show do
     </Layouts.app>
     """
   end
+
+  defp mobile_registry_status("current"), do: "Актуален"
+  defp mobile_registry_status("stale"), do: "Устарел · нужна сверка"
+  defp mobile_registry_status("conflict"), do: "Конфликт регистрации"
+  defp mobile_registry_status("source_unavailable"), do: "Источник недоступен"
+  defp mobile_registry_status(_), do: "Протокол пока не поддерживается"
 end

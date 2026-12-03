@@ -6,6 +6,52 @@ defmodule BastionWeb.NodeChannelTest do
   alias Bastion.Repo
   alias BastionWeb.NodeSocket
 
+  test "mobile extension is negotiated and acknowledges only active placement snapshots" do
+    {:ok, node, token} = Nodes.create_node("mobile")
+    {:ok, _, credential} = Nodes.register(token, 1)
+    id = Ecto.UUID.generate()
+    {:ok, placement} = Nodes.prepare_instance(node.id, id, "Mobile", %{}, "mobile", 18_080)
+    placement |> Ecto.Changeset.change(state: "active") |> Repo.update!()
+
+    {:ok, socket} =
+      connect(NodeSocket, %{},
+        connect_info: %{x_headers: [{"x-delivest-node-token", credential}]}
+      )
+
+    {:ok, %{capabilities: []}, old} =
+      subscribe_and_join(socket, "node:" <> node.id, %{"protocol_version" => 1})
+
+    ref = push(old, "mobile_registry_snapshot", %{})
+    assert_reply ref, :error, %{reason: "unsupported_extension"}
+
+    {:ok, socket} =
+      connect(NodeSocket, %{},
+        connect_info: %{x_headers: [{"x-delivest-node-token", credential}]}
+      )
+
+    {:ok, %{capabilities: ["mobile_registry_v1"]}, joined} =
+      subscribe_and_join(socket, "node:" <> node.id, %{
+        "protocol_version" => 1,
+        "capabilities" => ["mobile_registry_v1"]
+      })
+
+    payload = %{
+      "instance_id" => id,
+      "placement_revision" => 1,
+      "registry_revision" => 1,
+      "format_version" => 1,
+      "observed_at" => "2026-12-01T10:00:00Z",
+      "applications" => []
+    }
+
+    ref = push(joined, "mobile_registry_snapshot", payload)
+    assert_reply ref, :ok
+    assert_push "mobile_registry_ack", %{instance_id: ^id, status: :accepted}
+    ref = push(joined, "mobile_registry_snapshot", payload)
+    assert_reply ref, :ok
+    assert_push "mobile_registry_ack", %{instance_id: ^id, status: :duplicate}
+  end
+
   test "node can join only its own topic and command results are scoped" do
     first_id = Ecto.UUID.generate()
     second_id = Ecto.UUID.generate()

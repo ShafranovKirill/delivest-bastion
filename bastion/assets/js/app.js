@@ -25,12 +25,14 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/bastion"
 import topbar from "../vendor/topbar"
 import {PushToggle, registerServiceWorker} from "./push"
+import {installShell} from "./shell"
+import {NodeWizard} from "./node_wizard"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, PushToggle},
+  hooks: {...colocatedHooks, PushToggle, NodeWizard},
 })
 
 // Show progress bar on live navigation and form submits
@@ -39,6 +41,7 @@ window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
 // connect if there are any LiveViews on the page
+installShell()
 liveSocket.connect()
 
 // The service worker makes the bastion installable and receives the push alerts

@@ -25,9 +25,11 @@ defmodule Bastion.Domains.Domain do
     |> cast(attrs, [:hostname, :zone, :owner, :dns_mode, :state, :failure_reason, :next_step])
     |> update_change(:hostname, &normalize/1)
     |> update_change(:zone, &normalize/1)
-    |> validate_required([:hostname])
-    |> validate_length(:hostname, max: 253)
-    |> validate_format(:hostname, ~r/\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\z/)
+    |> validate_required([:hostname], message: "Введите адрес домена")
+    |> validate_length(:hostname, max: 253, message: "Адрес должен быть не длиннее 253 символов")
+    |> validate_format(:hostname, ~r/\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\z/,
+      message: "Введите адрес без протокола, порта и пути"
+    )
     |> validate_change(:hostname, fn :hostname, value ->
       labels = String.split(value, ".")
 
@@ -38,11 +40,11 @@ defmodule Bastion.Domains.Domain do
                  not String.ends_with?(&1, "-"))
            ),
          do: [],
-         else: [hostname: "invalid domain label"]
+         else: [hostname: "Проверьте части адреса между точками"]
     end)
     |> validate_zone()
-    |> unique_constraint(:hostname)
-    |> validate_inclusion(:dns_mode, ~w(regru external manual))
+    |> unique_constraint(:hostname, message: "Такой адрес уже есть в реестре")
+    |> validate_inclusion(:dns_mode, ~w(regru external manual), message: "Выберите режим DNS")
     |> validate_inclusion(
       :state,
       ~w(free reserved waiting_dns preparing_https checking connected error)
@@ -71,16 +73,20 @@ defmodule Bastion.Domains.Domain do
 
   defp validate_zone(changeset) do
     if get_field(changeset, :dns_mode) == "regru" do
-      changeset = validate_required(changeset, [:zone])
       zone = get_field(changeset, :zone)
       host = get_field(changeset, :hostname)
 
-      if is_binary(zone) and is_binary(host) and
-           (host == zone or String.ends_with?(host, "." <> zone)) and
-           length(String.split(zone, ".")) >= 2 do
-        changeset
-      else
-        add_error(changeset, :zone, "must contain this hostname")
+      cond do
+        is_nil(zone) or zone == "" ->
+          add_error(changeset, :zone, "Укажите DNS-зону в REG.RU")
+
+        is_binary(host) and
+          (host == zone or String.ends_with?(host, "." <> zone)) and
+            length(String.split(zone, ".")) >= 2 ->
+          changeset
+
+        true ->
+          add_error(changeset, :zone, "DNS-зона должна содержать этот адрес")
       end
     else
       changeset

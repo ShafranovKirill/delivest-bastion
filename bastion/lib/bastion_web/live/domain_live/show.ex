@@ -1,6 +1,7 @@
 defmodule BastionWeb.DomainLive.Show do
   use BastionWeb, :live_view
   alias Bastion.Domains
+  import BastionWeb.Shared.Status, only: [domain_dns_label: 1, domain_state_label: 1]
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -104,21 +105,26 @@ defmodule BastionWeb.DomainLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_admin={@current_admin}>
+    <Layouts.app
+      flash={@flash}
+      current_admin={@current_admin}
+      page_title={@page_title}
+      current_path="/domains"
+    >
       <.link navigate={~p"/domains"} class="link">← Домены</.link>
-      <h1 class="text-2xl font-bold">{@domain.hostname}</h1>
+
       <dl id="domain-details" class="grid gap-4 rounded-xl border p-5 sm:grid-cols-3">
         <div>
           <dt>Зона</dt><dd>{@domain.zone || "—"}</dd>
         </div>
-        <div>
-          <dt>Владелец</dt><dd>{@domain.owner || "—"}</dd>
+        <div :if={@domain.owner}>
+          <dt>Владелец</dt><dd>{if @domain.owner == "client", do: "Клиент", else: @domain.owner}</dd>
         </div>
         <div>
-          <dt>DNS</dt><dd>{@domain.dns_mode || "—"}</dd>
+          <dt>DNS</dt><dd>{domain_dns_label(@domain.dns_mode)}</dd>
         </div>
         <div>
-          <dt>Состояние</dt><dd>{state_label(@domain.state)}</dd>
+          <dt>Состояние</dt><dd>{domain_state_label(@domain.state)}</dd>
         </div>
         <div>
           <dt>Последняя проверка</dt><dd>{inspect(@domain.observed_at)}</dd>
@@ -142,11 +148,13 @@ defmodule BastionWeb.DomainLive.Show do
         <button id="check-zone" class="btn btn-sm" phx-click="check_zone_access">Проверить подключение</button>
       </section>
       <.form
+        :if={@domain.state == "free" and @instance_options != []}
         for={@form}
         id="reserve-domain"
         phx-submit="reserve"
-        class="flex gap-3 rounded-xl border p-5"
+        class="grid gap-3 rounded-xl border p-5 sm:grid-cols-2 xl:grid-cols-4"
       >
+        <h2 class="font-semibold sm:col-span-2 xl:col-span-4">Привязать к франшизе</h2>
         <.input
           field={@form[:instance_id]}
           type="select"
@@ -176,20 +184,25 @@ defmodule BastionWeb.DomainLive.Show do
         id={"binding-#{binding.id}"}
         class="rounded-xl border p-5"
       >
-        <p>Франшиза {binding.instance_id} · {binding.purpose} · {state_label(binding.state)}</p>
+        <p>
+          Франшиза {binding.instance_id} · {binding.purpose} · {domain_state_label(binding.state)}
+        </p>
         <p :if={binding.verification_name}>Подтверждение: TXT {binding.verification_name}</p>
         <div class="overflow-x-auto">
           <table class="table table-sm">
             <thead>
               <tr>
-                <th>Тип</th><th>Имя</th><th>Ожидается</th><th>Обнаружено</th>
+                <th>Тип</th><th>Имя</th><th>Ожидается</th><th>Авторитетный DNS</th><th>
+                  Публичный DNS
+                </th>
               </tr>
             </thead>
             <tbody>
               <tr :for={type <- ~w(A AAAA)}>
                 <td>{type}</td><td>{@domain.hostname}</td>
                 <td>{addresses(binding.expected_records, type)}</td>
-                <td>{addresses(binding.observed_records, type)}</td>
+                <td>{addresses(binding.observed_records, type, "authoritative")}</td>
+                <td>{addresses(binding.observed_records, type, "public")}</td>
               </tr>
             </tbody>
           </table>
@@ -220,8 +233,14 @@ defmodule BastionWeb.DomainLive.Show do
     """
   end
 
-  defp addresses(records, type) do
-    records["addresses"]
+  defp addresses(records, type, source \\ "addresses") do
+    values =
+      case source do
+        "public" -> records["public"] || records["addresses"]
+        _ -> records[source]
+      end
+
+    values
     |> List.wrap()
     |> Enum.filter(fn value ->
       (String.contains?(value, ":") && type == "AAAA") ||
@@ -242,14 +261,4 @@ defmodule BastionWeb.DomainLive.Show do
       _ -> nil
     end
   end
-
-  defp state_label("free"), do: "Свободен"
-  defp state_label("reserved"), do: "Зарезервирован"
-  defp state_label("waiting_dns"), do: "Ожидаем DNS"
-  defp state_label("preparing_https"), do: "Готовим HTTPS"
-  defp state_label("checking"), do: "Проверяем"
-  defp state_label("connected"), do: "Подключён"
-  defp state_label("released"), do: "Освобождён"
-  defp state_label("error"), do: "Ошибка"
-  defp state_label(value), do: value
 end
