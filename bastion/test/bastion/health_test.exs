@@ -24,6 +24,30 @@ defmodule Bastion.HealthTest do
     assert %{level: :ok, problems: []} = Health.evaluate(instance(%{}), @now)
   end
 
+  test "managed instance uses current node connectivity and external checks" do
+    managed =
+      instance(%{
+        transport: "node",
+        last_seen_at: ~U[2026-10-21 11:50:00Z],
+        checked_at: @now,
+        external: %{"site" => %{"ok" => true}, "api" => %{"ok" => true}},
+        status: %{
+          "disk" => %{"used_kb" => 95, "total_kb" => 100},
+          "env" => %{"missing" => ["OLD_VAR"]}
+        }
+      })
+
+    assert %{level: :ok, problems: []} = Health.evaluate(managed, @now)
+
+    assert %{level: :offline, problems: ["нет связи с нодой"]} =
+             Health.evaluate(%{managed | online: false}, @now)
+
+    expiring = put_in(managed.external["site"]["cert_expires_at"], "2026-10-25T00:00:00Z")
+
+    assert %{level: :warning, problems: ["сертификат сайт истекает через 3 дн."]} =
+             Health.evaluate(expiring, @now)
+  end
+
   test "never seen instance has no data" do
     assert %{level: :unknown} = Health.evaluate(instance(%{last_seen_at: nil}), @now)
   end
