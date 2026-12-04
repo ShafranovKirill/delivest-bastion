@@ -125,6 +125,7 @@ defmodule Bastion.Telegram.Bot do
   end
 
   # Any text that is not a command looks for a site by its name or host.
+  defp screen("/overview"), do: FleetScreens.overview()
   defp screen("/" <> _command), do: Screens.instances()
 
   defp screen(text) do
@@ -163,7 +164,10 @@ defmodule Bastion.Telegram.Bot do
       ["my", token] ->
         confirm_managed_update(query, token)
 
-      [list] when list in ~w(l m d fleet servers operations) ->
+      ["fleet"] ->
+        show(query, FleetScreens.overview())
+
+      [list] when list in ~w(l m d servers operations) ->
         show(query, Screens.instances())
 
       ["i", id] ->

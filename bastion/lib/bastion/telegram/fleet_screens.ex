@@ -1,8 +1,70 @@
 defmodule Bastion.Telegram.FleetScreens do
   import Bastion.Telegram, only: [escape: 1]
 
-  alias Bastion.{Fleet, Releases}
+  alias Bastion.{Fleet, Health, Instances, Nodes, Releases}
   alias Bastion.Telegram.Screens
+
+  def overview do
+    now = DateTime.utc_now()
+    nodes = Nodes.list_nodes()
+    instances = Instances.list_instances()
+    online = Enum.count(nodes, &Fleet.connected?(&1, now))
+    offline = length(nodes) - online
+
+    levels = Enum.frequencies_by(instances, &franchise_level(&1, now))
+
+    franchise_summary =
+      status_counts(
+        [
+          ok: "в работе",
+          down: "ошибок",
+          offline: "без связи",
+          unknown: "нет свежих данных",
+          warning: "предупреждений",
+          stopped: "плановая остановка",
+          maintenance: "на обслуживании"
+        ],
+        levels
+      )
+
+    node_summary =
+      status_counts([online: "на связи", offline: "без связи"], %{
+        online: online,
+        offline: offline
+      })
+
+    text =
+      [
+        "<b>Обзор</b>",
+        summary_line("Ноды", length(nodes), node_summary),
+        summary_line("Франшизы", length(instances), franchise_summary)
+      ]
+      |> Enum.join("\n")
+
+    {text, [[{"Все франшизы", "l"}]]}
+  end
+
+  def franchise_button(instance, now) do
+    light = if franchise_level(instance, now) in [:ok, :stopped, :maintenance], do: "🟢", else: "🔴"
+    {"#{instance.name} #{light}", "i:" <> instance.id}
+  end
+
+  defp franchise_level(instance, now) do
+    case Health.evaluate(instance, now).level do
+      :ok when instance.transport == "agent" and is_nil(instance.status) -> :unknown
+      level -> level
+    end
+  end
+
+  defp status_counts(labels, counts) do
+    for {status, label} <- labels, count = Map.get(counts, status, 0), count > 0 do
+      "#{label} #{count}"
+    end
+  end
+
+  defp summary_line(title, total, status_counts) do
+    Enum.join(["<b>#{title}</b> · #{total}" | status_counts], " · ")
+  end
 
   def instance(instance, notice \\ nil, version \\ :fetch, selected_operation \\ nil) do
     state = Fleet.instance(instance)
