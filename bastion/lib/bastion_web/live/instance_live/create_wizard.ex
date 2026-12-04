@@ -2,6 +2,7 @@ defmodule BastionWeb.InstanceLive.CreateWizard do
   use BastionWeb, :html
 
   alias Bastion.{Fleet, ManagedInstances}
+  import BastionWeb.Shared.InfrastructureComponents
   import BastionWeb.Shared.Status, only: [domain_dns_label: 1]
 
   attr :step, :integer, required: true
@@ -16,183 +17,177 @@ defmodule BastionWeb.InstanceLive.CreateWizard do
     assigns = assign(assigns, :form, to_form(assigns.draft, as: :franchise))
 
     ~H"""
-    <div
+    <.infrastructure_dialog
       id="managed-create-dialog"
-      phx-hook="NodeWizard"
-      phx-window-keydown={unless @confirm_cancel, do: "create_cancel"}
-      phx-key="Escape"
-      inert={@confirm_cancel}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="managed-create-title"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+      title={question(@step)}
+      description={"Шаг #{@step} из 5"}
+      step={@step}
+      return_focus="managed-create-open"
+      close_event="create_cancel"
+      request_close
     >
-      <section class="max-h-[calc(100dvh-2rem)] w-full max-w-xl overflow-y-auto rounded-xl border border-base-300 bg-base-100 p-6 shadow-xl">
-        <div class="mb-5 flex items-start justify-between gap-4">
-          <div>
-            <p class="text-xs text-base-content/60">Шаг {@step} из 5</p>
-            <h2 id="managed-create-title" class="text-xl font-semibold">{question(@step)}</h2>
+      <.form
+        for={@form}
+        id="managed-create-form"
+        phx-hook="FranchiseDraft"
+        data-draft-id={@draft["instance_id"]}
+        phx-change="create_change"
+        phx-auto-recover="create_recover"
+        phx-submit={if @step == 5, do: "create_managed", else: "create_next"}
+        class="bs-infra-form"
+      >
+        <input type="hidden" name="draft_token" value={@draft_token} />
+        <div :if={@step == 1}>
+          <.input
+            field={@form[:name]}
+            label="Название франшизы"
+            placeholder="Пицца Маркет"
+            required
+          />
+          <p class="text-sm bs-infra-muted">
+            Так франшиза будет называться в списках и журнале Bastion.
+          </p>
+        </div>
+
+        <div :if={@step == 2} class="space-y-2">
+          <.input
+            field={@form[:short_name]}
+            label="Короткое имя"
+            placeholder="pizza-market"
+            required
+          />
+          <p class="text-sm bs-infra-muted">
+            {ManagedInstances.short_name_rules()} Например, pizza-market. Bastion использует
+            короткое имя в технических именах и поддомене Delivest.
+          </p>
+          <p :if={@preview} id="managed-create-subdomain" class="text-sm">
+            Поддомен Delivest <strong>{@preview.site_hostname}</strong>
+          </p>
+        </div>
+
+        <div :if={@step == 3} class="space-y-4">
+          <.input
+            field={@form[:site_choice]}
+            type="select"
+            label="Адрес сайта"
+            options={[{"Поддомен Delivest", "subdomain"}, {"Свой домен", "custom"}]}
+          />
+          <p :if={@draft["site_choice"] == "subdomain"} class="text-sm bs-infra-muted">
+            Bastion настроит записи в зоне Delivest через REG.RU.
+          </p>
+          <div :if={@draft["site_choice"] == "custom"} class="space-y-3">
+            <.input
+              field={@form[:site_hostname]}
+              label="Полный адрес сайта"
+              placeholder="pizza.example.com"
+              required
+            />
+            <.input
+              field={@form[:dns_mode]}
+              type="select"
+              label="Где настраиваются DNS-записи?"
+              options={[
+                {"У другого DNS-провайдера", "external"},
+                {"Через подключённый REG.RU", "regru"}
+              ]}
+            />
+            <p :if={@draft["dns_mode"] == "external"} class="text-sm bs-infra-muted">
+              После отправки Bastion покажет TXT-запись. Добавьте её у своего DNS-провайдера, чтобы подтвердить адрес.
+            </p>
+            <.input
+              :if={@draft["dns_mode"] == "regru"}
+              field={@form[:zone]}
+              label="DNS-зона в REG.RU"
+              placeholder="example.com"
+              required
+            />
+            <p :if={@draft["dns_mode"] == "regru"} class="text-sm bs-infra-muted">
+              Зона должна содержать адрес сайта. Для pizza.example.com это, например, example.com.
+            </p>
           </div>
+          <.addresses :if={@preview} preview={@preview} />
+        </div>
+
+        <div :if={@step == 4} class="space-y-3">
+          <.input
+            :if={@nodes != []}
+            field={@form[:node_id]}
+            type="select"
+            label="Сервер"
+            options={Enum.map(@nodes, &{&1.name, &1.id})}
+            prompt="Выберите сервер"
+            required
+          />
+          <p :if={@nodes == []} id="managed-create-no-server" class="bs-alert">
+            Нет сервера, готового к размещению.
+            <.link navigate={~p"/nodes"} class="bs-link">Серверы</.link>
+          </p>
+          <p :if={@nodes != []} class="text-sm bs-infra-muted">
+            Выберите сервер, на котором будут работать витрина, API и медиа франшизы.
+          </p>
+          <.node_resources :for={node <- @nodes} node={node} />
+        </div>
+
+        <div :if={@step == 5} class="space-y-3 text-sm">
+          <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+            <dt>Название</dt><dd class="break-all">{@draft["name"]}</dd>
+            <dt>Короткое имя</dt><dd>{@draft["short_name"]}</dd>
+            <dt>Сервер</dt><dd>{server_name(@nodes, @draft["node_id"])}</dd>
+            <dt :if={@preview}>DNS витрины</dt>
+            <dd :if={@preview}>{domain_dns_label(@preview.dns_mode)}</dd>
+          </dl>
+          <.addresses :if={@preview} preview={@preview} />
+          <p class="bs-infra-muted">
+            Bastion создаст отдельное размещение и начнёт настройку маршрутов. Ход работы будет виден в карточке франшизы.
+          </p>
+        </div>
+
+        <p :if={@error} id="managed-create-error" role="alert" class="bs-alert bs-danger">
+          {@error}
+        </p>
+        <div class="bs-infra-actions bs-infra-divider">
           <button
             type="button"
-            class="btn btn-ghost btn-sm"
+            id="managed-create-cancel"
+            class="bs-button bs-button-outline mr-auto"
             phx-click="create_cancel"
-            aria-label="Закрыть"
-          >✕</button>
+          >Отмена</button>
+          <button
+            :if={@step > 1}
+            type="button"
+            class="bs-button bs-button-outline"
+            phx-click="create_back"
+          >Назад</button>
+          <button
+            id="managed-create-submit"
+            type="submit"
+            class="bs-button bs-button-primary"
+            disabled={@step == 4 and @nodes == []}
+            phx-disable-with={if @step == 5, do: "Создаём…", else: "Проверяем…"}
+          >{if @step == 5, do: "Создать франшизу", else: "Далее"}</button>
         </div>
+      </.form>
+    </.infrastructure_dialog>
 
-        <.form
-          for={@form}
-          id="managed-create-form"
-          phx-change="create_change"
-          phx-auto-recover="create_recover"
-          phx-submit={if @step == 5, do: "create_managed", else: "create_next"}
-          class="space-y-5"
-        >
-          <input type="hidden" name="draft_token" value={@draft_token} />
-          <div :if={@step == 1}>
-            <.input
-              field={@form[:name]}
-              label="Название франшизы"
-              placeholder="Пицца Маркет"
-              required
-            />
-            <p class="text-sm text-base-content/70">
-              Так франшиза будет называться в списках и журнале Bastion.
-            </p>
-          </div>
-
-          <div :if={@step == 2} class="space-y-2">
-            <.input
-              field={@form[:short_name]}
-              label="Короткое имя"
-              placeholder="pizza-market"
-              required
-            />
-            <p class="text-sm text-base-content/70">
-              {ManagedInstances.short_name_rules()} Например, pizza-market. Bastion использует
-              короткое имя в технических именах и поддомене Delivest.
-            </p>
-            <p :if={@preview} id="managed-create-subdomain" class="text-sm">
-              Поддомен Delivest <strong>{@preview.site_hostname}</strong>
-            </p>
-          </div>
-
-          <div :if={@step == 3} class="space-y-4">
-            <.input
-              field={@form[:site_choice]}
-              type="select"
-              label="Адрес сайта"
-              options={[{"Поддомен Delivest", "subdomain"}, {"Свой домен", "custom"}]}
-            />
-            <p :if={@draft["site_choice"] == "subdomain"} class="text-sm text-base-content/70">
-              Bastion настроит записи в зоне Delivest через REG.RU.
-            </p>
-            <div :if={@draft["site_choice"] == "custom"} class="space-y-3">
-              <.input
-                field={@form[:site_hostname]}
-                label="Полный адрес сайта"
-                placeholder="pizza.example.com"
-                required
-              />
-              <.input
-                field={@form[:dns_mode]}
-                type="select"
-                label="Где настраиваются DNS-записи?"
-                options={[
-                  {"У другого DNS-провайдера", "external"},
-                  {"Через подключённый REG.RU", "regru"}
-                ]}
-              />
-              <p :if={@draft["dns_mode"] == "external"} class="text-sm text-base-content/70">
-                После отправки Bastion покажет TXT-запись. Добавьте её у своего DNS-провайдера, чтобы подтвердить адрес.
-              </p>
-              <.input
-                :if={@draft["dns_mode"] == "regru"}
-                field={@form[:zone]}
-                label="DNS-зона в REG.RU"
-                placeholder="example.com"
-                required
-              />
-              <p :if={@draft["dns_mode"] == "regru"} class="text-sm text-base-content/70">
-                Зона должна содержать адрес сайта. Для pizza.example.com это, например, example.com.
-              </p>
-            </div>
-            <.addresses :if={@preview} preview={@preview} />
-          </div>
-
-          <div :if={@step == 4} class="space-y-3">
-            <.input
-              :if={@nodes != []}
-              field={@form[:node_id]}
-              type="select"
-              label="Сервер"
-              options={Enum.map(@nodes, &{&1.name, &1.id})}
-              prompt="Выберите сервер"
-              required
-            />
-            <p :if={@nodes == []} id="managed-create-no-server" class="text-sm text-warning">
-              Нет сервера, готового к размещению.
-              <.link navigate={~p"/nodes"} class="link">Серверы</.link>
-            </p>
-            <p :if={@nodes != []} class="text-sm text-base-content/70">
-              Выберите сервер, на котором будут работать витрина, API и медиа франшизы.
-            </p>
-            <.node_resources :for={node <- @nodes} node={node} />
-          </div>
-
-          <div :if={@step == 5} class="space-y-3 text-sm">
-            <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-              <dt>Название</dt><dd class="break-all">{@draft["name"]}</dd>
-              <dt>Короткое имя</dt><dd>{@draft["short_name"]}</dd>
-              <dt>Сервер</dt><dd>{server_name(@nodes, @draft["node_id"])}</dd>
-              <dt :if={@preview}>DNS витрины</dt>
-              <dd :if={@preview}>{domain_dns_label(@preview.dns_mode)}</dd>
-            </dl>
-            <.addresses :if={@preview} preview={@preview} />
-            <p class="text-base-content/70">
-              Bastion создаст отдельное размещение и начнёт настройку маршрутов. Ход работы будет виден в карточке франшизы.
-            </p>
-          </div>
-
-          <p :if={@error} id="managed-create-error" role="alert" class="text-sm text-error">
-            {@error}
-          </p>
-          <div class="flex flex-wrap justify-end gap-2 border-t border-base-300 pt-4">
-            <button type="button" class="btn btn-ghost mr-auto" phx-click="create_cancel">Отмена</button>
-            <button :if={@step > 1} type="button" class="btn btn-ghost" phx-click="create_back">Назад</button>
-            <button
-              id="managed-create-submit"
-              type="submit"
-              class="btn btn-primary"
-              disabled={@step == 4 and @nodes == []}
-              phx-disable-with={if @step == 5, do: "Создаём…", else: "Проверяем…"}
-            >{if @step == 5, do: "Создать франшизу", else: "Далее"}</button>
-          </div>
-        </.form>
-      </section>
-    </div>
-
-    <div
+    <.infrastructure_dialog
       :if={@confirm_cancel}
       id="managed-create-cancel-confirm"
-      phx-hook="NodeWizard"
-      phx-window-keydown="create_keep"
-      phx-key="Escape"
-      class="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
-      role="alertdialog"
-      aria-modal="true"
-      aria-labelledby="managed-create-cancel-title"
+      title="Отменить создание франшизы?"
+      description="Введённые данные будут потеряны."
+      return_focus="managed-create-cancel"
+      close_event="create_keep"
+      variant="alert"
+      request_close
     >
-      <div class="w-full max-w-sm space-y-4 rounded-xl bg-base-100 p-6 shadow-xl">
-        <h2 id="managed-create-cancel-title" class="font-semibold">Отменить создание франшизы?</h2>
-        <p class="text-sm text-base-content/70">Введённые данные будут потеряны.</p>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="btn btn-ghost" phx-click="create_keep">Продолжить</button>
-          <button type="button" class="btn btn-error" phx-click="create_discard">Удалить черновик</button>
-        </div>
+      <div class="bs-infra-actions mt-4">
+        <button type="button" class="bs-button bs-button-outline" phx-click="create_keep" autofocus>
+          Продолжить
+        </button>
+        <button type="button" class="bs-button bs-button-danger" phx-click="create_discard">
+          Удалить черновик
+        </button>
       </div>
-    </div>
+    </.infrastructure_dialog>
     """
   end
 
@@ -215,13 +210,13 @@ defmodule BastionWeb.InstanceLive.CreateWizard do
     ~H"""
     <dl
       id="managed-create-addresses"
-      class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 rounded-lg bg-base-200 p-3 text-sm"
+      class="bs-infra-callout grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1"
     >
       <dt>Витрина</dt><dd class="break-all">{@preview.site_hostname}</dd>
       <dt>API</dt><dd class="break-all">{@preview.api_hostname}</dd>
       <dt>Медиа</dt><dd class="break-all">{@preview.media_hostname}</dd>
     </dl>
-    <p :if={@preview.dns_mode == "external"} class="text-sm text-base-content/70">
+    <p :if={@preview.dns_mode == "external"} class="text-sm bs-infra-muted">
       Записи API и медиа Bastion настроит в зоне Delivest через REG.RU.
     </p>
     """
@@ -235,10 +230,10 @@ defmodule BastionWeb.InstanceLive.CreateWizard do
     ~H"""
     <div
       id={"managed-create-node-#{@node.id}"}
-      class="space-y-1 rounded-lg border border-base-300 p-3 text-sm"
+      class="bs-infra-card bs-infra-section space-y-1 text-sm"
     >
       <strong>{@node.name}</strong>
-      <p class="text-base-content/70">
+      <p class="bs-infra-muted">
         {if @resources.fresh, do: "Свежие показатели", else: "Последние показатели"} · {Fleet.time(
           @node.sampled_at
         )}

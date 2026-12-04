@@ -1,0 +1,10 @@
+# Компоненты shadcn/ui в Bastion
+
+Command, Dropdown Menu и Toast перенесены из рабочей админки Delivest на ревизии `c11330fe`. Исходники админки получены из реестра Base Vega. Они уже содержат адаптацию CommandItem для ссылок, привязку Dropdown Menu к существующей кнопке и русскую подпись Toast. Input Group и его зависимости взяты из New York v4. В Bastion Button импортирует только Radix Slot. [Исходники Delivest](https://github.com/ShafranovKirill/delivest-ex/tree/c11330fe26a22d9972c2cf1739be8fa6f815fd04/assets/js/shadcn) · [Лицензия](LICENSE.md).
+
+- [Base Vega Command](https://ui.shadcn.com/r/styles/base-vega/command.json) подключён внутри нативного Dialog. Phoenix отдаёт только разрешённые Бастионом разделы и записи. Результаты не кэшируются, запрос отправляется после ввода.
+- [Base Vega Dropdown Menu](https://ui.shadcn.com/r/styles/base-vega/dropdown-menu.json) используется в строках обзора, на карточке сервера и для действий с размещениями и доменными привязками. Меню вызывает существующие кнопки и ссылки HEEx. Профиль с переключателем темы и Push использует общий визуальный вариант меню и сохраняет управляемые LiveView элементы в исходном DOM.
+- [Base Vega Toast](https://ui.shadcn.com/r/styles/base-vega/toast.json) читает сообщения Phoenix и закрывает их через прежний `lv:clear-flash`. Обычное уведомление остаётся доступно в HTML до загрузки модуля. Состояния соединения используют постоянный Alert.
+- Sidebar, Breadcrumb, Button, Field, Table, Badge, Empty и Sheet реализованы в HEEx по структуре Delivest. Нативный Dialog удерживает фокус в Sheet, мастерах и подтверждениях. Серверные формы подключения, регистрации и добавления домена получают событие закрытия и очищают состояние диалога. Версии React, cmdk, Base UI, Lucide и зависимостей закреплены в [package-lock.json](../../package-lock.json).
+
+Установка зависимостей выполняется через `mix assets.setup`. `mix assets.build` и `mix assets.deploy` собирают отложенный модуль `widgets.js`. Основной интерфейс рабочего стола, вход и первоначальный обзор доступны до его загрузки.

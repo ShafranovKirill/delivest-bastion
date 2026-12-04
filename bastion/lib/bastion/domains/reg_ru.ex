@@ -1,5 +1,7 @@
 defmodule Bastion.Domains.RegRu do
   @moduledoc "REG.API 2 DNS adapter; only owned record tuples may be deleted."
+  import Ecto.Query
+
   alias Bastion.Domains.{Secrets, ZoneCredential}
   alias Bastion.Repo
 
@@ -10,6 +12,15 @@ defmodule Bastion.Domains.RegRu do
     "CNAME" => "add_cname",
     "TXT" => "add_txt"
   }
+
+  def configured?(zone) do
+    zone = Bastion.Domains.Domain.normalize(zone)
+
+    Repo.exists?(
+      from credential in ZoneCredential,
+        where: credential.zone == ^zone and credential.provider == "regru"
+    )
+  end
 
   def save_credentials(zone, username, password)
       when is_binary(zone) and is_binary(username) and is_binary(password) do

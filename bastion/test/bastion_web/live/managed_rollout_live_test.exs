@@ -121,6 +121,8 @@ defmodule BastionWeb.ManagedRolloutLiveTest do
     }
 
     :ok = ManagedCatalog.put({:ok, next_release})
+    send(view.pid, :tick)
+    assert has_element?(view, "#managed-rollout-release", "9.0.0")
 
     view
     |> form("#managed-rollout-form", managed_rollout: %{scope: "all", canary_id: id})
@@ -143,6 +145,9 @@ defmodule BastionWeb.ManagedRolloutLiveTest do
     |> Nodes.placement_for()
     |> Ecto.Changeset.change(observed_release: "1.0.0")
     |> Repo.update!()
+
+    send(view.pid, :tick)
+    assert has_element?(view, "#managed-rollout-count", "1")
 
     start =
       form(view, "#managed-rollout-form", managed_rollout: %{scope: "all", canary_id: first})

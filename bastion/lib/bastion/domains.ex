@@ -15,7 +15,7 @@ defmodule Bastion.Domains do
   def get_domain(id) do
     case Repo.get(Domain, id) do
       nil -> nil
-      domain -> Repo.preload(domain, [:bindings])
+      domain -> Repo.preload(domain, bindings: [:instance])
     end
   end
 

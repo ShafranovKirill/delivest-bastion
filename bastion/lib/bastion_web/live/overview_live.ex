@@ -81,21 +81,21 @@ defmodule BastionWeb.OverviewLive do
 
       <section
         :if={@recent_errors != [] or @recent_incidents != [] or @fleet_incidents != []}
-        class="rounded-xl border border-base-300 bg-base-100 p-5"
+        class="overview-panel bs-overview-summary"
       >
         <div class="flex justify-between">
           <h2 class="font-semibold">Последние ошибки</h2><.link
             navigate={~p"/operations"}
-            class="link text-sm"
+            class="overview-section-link"
           >Журнал</.link>
         </div>
         <p
           :for={incident <- @fleet_incidents}
           id={"fleet-incident-#{incident.id}"}
-          class="mt-3 text-sm"
+          class="bs-summary-row"
         >
           {Fleet.time(incident.started_at)} ·
-          <.link navigate={~p"/nodes/#{incident.node.id}"} class="link">{incident.node.name}</.link>
+          <.link navigate={~p"/nodes/#{incident.node.id}"} class="bs-link">{incident.node.name}</.link>
           · {Fleet.incident_label(incident.kind)} · {if incident.ended_at,
             do: "Устранён",
             else: "Активен"}
@@ -104,13 +104,13 @@ defmodule BastionWeb.OverviewLive do
           |> Enum.sort()
           |> Enum.join(", ")}</span>
         </p>
-        <p :for={incident <- @recent_incidents} class="mt-3 text-sm">
+        <p :for={incident <- @recent_incidents} class="bs-summary-row">
           {format_time(incident.started_at)} · {incident.instance.name} · {Enum.join(
             incident.problems,
             ", "
           )} · {if incident.ended_at, do: "Устранена", else: "Активна"}
         </p>
-        <p :for={operation <- @recent_errors} class="mt-3 text-sm">
+        <p :for={operation <- @recent_errors} class="bs-summary-row">
           {format_time(operation.inserted_at)} · {(operation.instance && operation.instance.name) ||
             operation.node.name} · {operation.action} · {operation.result["reason"] ||
             "Ошибка выполнения"} · {if resolved?(operation, @operations),
@@ -118,17 +118,17 @@ defmodule BastionWeb.OverviewLive do
             else: "Активна"}
         </p>
       </section>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5">
+      <section class="overview-panel bs-overview-summary">
         <h2 class="font-semibold">Резервные копии и сертификаты</h2>
-        <p :if={@backup_warnings == [] and @certificate_warnings == []} class="mt-3 text-sm">
+        <p :if={@backup_warnings == [] and @certificate_warnings == []} class="bs-summary-row">
           Предупреждений нет.
         </p>
-        <p :for={{instance, state} <- @backup_warnings} class="mt-3 text-sm">
-          <.link navigate={~p"/instances/#{instance.id}"} class="link">{instance.name}</.link>
+        <p :for={{instance, state} <- @backup_warnings} class="bs-summary-row">
+          <.link navigate={~p"/instances/#{instance.id}"} class="bs-link">{instance.name}</.link>
           · {Fleet.label(state)}
         </p>
-        <p :for={{instance, kind, expires} <- @certificate_warnings} class="mt-3 text-sm">
-          <.link navigate={~p"/instances/#{instance.id}"} class="link">{instance.name}</.link>
+        <p :for={{instance, kind, expires} <- @certificate_warnings} class="bs-summary-row">
+          <.link navigate={~p"/instances/#{instance.id}"} class="bs-link">{instance.name}</.link>
           · Сертификат {kind} до {Fleet.time(expires)}
         </p>
       </section>

@@ -1,11 +1,14 @@
 defmodule BastionWeb.InstanceLive.Index do
   use BastionWeb, :live_view
 
-  import BastionWeb.InstanceLive.Components
+  import BastionWeb.InstanceLive.Components, only: [health_badge: 1, open_link: 1]
+  import BastionWeb.Shared.InfrastructureComponents
+  import BastionWeb.Shared.Status, only: [status_badge: 1]
   import BastionWeb.InstanceLive.CreateWizard, only: [create_wizard: 1]
-  import BastionWeb.InstanceLive.OverviewComponents, only: [version_cell: 1]
+  import BastionWeb.InstanceLive.OverviewComponents, only: [site_state: 1, version_cell: 1]
 
   alias Bastion.{
+    FranchiseOverview,
     Health,
     Images,
     Instances,
@@ -34,12 +37,12 @@ defmodule BastionWeb.InstanceLive.Index do
     end
 
     {:ok,
-     socket
-     |> assign(
+     assign(socket,
        page_title: "Франшизы",
-       search: "",
+       search: nil,
        rollout: Rollout.state(),
        managed_rollout_open?: false,
+       rollout_preview: nil,
        managed_rollout_draft: %{"scope" => "all", "instance_ids" => [], "canary_id" => ""},
        managed_rollout_error: nil,
        checking_images?: false,
@@ -50,49 +53,61 @@ defmodule BastionWeb.InstanceLive.Index do
        create_token: nil,
        create_error: nil,
        create_cancel_confirm?: false
-     )
-     |> load()}
+     )}
   end
 
   @impl true
-  def handle_params(%{"draft" => id}, _uri, socket) do
+  def handle_params(params, _uri, socket) do
+    search = if is_binary(params["q"]), do: params["q"], else: ""
+
+    socket =
+      if socket.assigns.search == search,
+        do: socket,
+        else: socket |> assign(search: search) |> load()
+
+    {:noreply, restore_create(socket, params["draft"])}
+  end
+
+  defp restore_create(socket, nil), do: reset_create(socket)
+
+  defp restore_create(socket, id) do
     with {:ok, ^id} <- Ecto.UUID.cast(id) do
       cond do
         socket.assigns.create_draft && socket.assigns.create_draft["instance_id"] == id ->
-          {:noreply, socket}
+          socket
 
         operation = ManagedInstances.creation_operation(id, socket.assigns.current_admin) ->
-          path = ~p"/instances/#{operation.instance_id}"
+          path = instance_path(operation.instance_id, socket.assigns.search)
 
-          {:noreply,
-           if(connected?(socket),
-             do: push_navigate(socket, to: path),
-             else: redirect(socket, to: path)
-           )}
+          if connected?(socket),
+            do: push_navigate(socket, to: path),
+            else: redirect(socket, to: path)
 
         true ->
-          {:noreply,
-           socket
-           |> assign(managed_rollout_open?: false, create_cancel_confirm?: false)
-           |> assign_create(new_create_draft(id), 1)}
+          socket
+          |> assign(managed_rollout_open?: false, create_cancel_confirm?: false)
+          |> assign_create(new_create_draft(id), 1)
       end
     else
-      _ -> {:noreply, reset_create(socket)}
+      _ -> reset_create(socket)
     end
   end
 
-  def handle_params(_params, _uri, socket), do: {:noreply, reset_create(socket)}
-
   @impl true
-  def handle_event("search", %{"search" => query}, socket),
-    do: {:noreply, socket |> assign(search: query) |> load()}
+  def handle_event("search", %{"search" => query}, socket) do
+    draft = socket.assigns.create_draft
+
+    {:noreply,
+     push_patch(socket, to: list_path(query, draft && draft["instance_id"]), replace: true)}
+  end
 
   def handle_event(
         "open_create",
         _params,
         %{assigns: %{create_step: nil, managed_rollout_open?: false}} = socket
       ),
-      do: {:noreply, push_patch(socket, to: ~p"/instances?#{%{draft: Ecto.UUID.generate()}}")}
+      do:
+        {:noreply, push_patch(socket, to: list_path(socket.assigns.search, Ecto.UUID.generate()))}
 
   def handle_event("open_create", _params, socket), do: {:noreply, socket}
 
@@ -204,7 +219,8 @@ defmodule BastionWeb.InstanceLive.Index do
       {:noreply,
        socket
        |> load()
-       |> assign(managed_rollout_open?: true, managed_rollout_error: nil)}
+       |> assign(managed_rollout_open?: true, managed_rollout_error: nil)
+       |> capture_rollout_preview()}
 
   def handle_event("open_managed_rollout", _params, socket), do: {:noreply, socket}
 
@@ -277,7 +293,10 @@ defmodule BastionWeb.InstanceLive.Index do
          |> load()}
 
       {:error, reason} ->
-        {:noreply, assign(socket, managed_rollout_error: rollout_error(reason))}
+        {:noreply,
+         socket
+         |> assign(managed_rollout_error: rollout_error(reason))
+         |> capture_rollout_preview()}
     end
   end
 
@@ -327,7 +346,7 @@ defmodule BastionWeb.InstanceLive.Index do
         {:noreply,
          socket
          |> put_flash(:info, message)
-         |> push_navigate(to: ~p"/instances/#{operation.instance_id}")}
+         |> push_navigate(to: instance_path(operation.instance_id, socket.assigns.search))}
 
       {:error, reason}
       when reason in [:node_not_found, :node_not_ready, :node_public_address_missing] ->
@@ -416,22 +435,34 @@ defmodule BastionWeb.InstanceLive.Index do
           )
       end)
 
-    health = Map.new(instances, &{&1.id, Health.evaluate(&1)})
-    instances = Enum.sort_by(instances, &health_rank(health[&1.id].level))
+    versions = Versions.for_instances(instances, placements: placements, catalog: managed_release)
+    now = DateTime.utc_now()
+    creating = ManagedInstances.active_creation_instance_ids()
+
+    rows =
+      instances
+      |> Enum.map(fn instance ->
+        instance
+        |> FranchiseOverview.row(placements[instance.id], versions[instance.id], now)
+        |> Map.merge(%{
+          health: Health.evaluate(instance, now).level,
+          creating?: MapSet.member?(creating, instance.id)
+        })
+      end)
+      |> Enum.sort_by(
+        &{FranchiseOverview.state_rank(&1.state), health_rank(&1.health),
+         String.downcase(&1.instance.name)}
+      )
 
     socket
     |> assign(
       instance_count: length(instances),
-      health: health,
-      placements: placements,
-      creating_instances: ManagedInstances.active_creation_instance_ids(),
-      versions: Versions.for_instances(instances, placements: placements),
       ready_nodes: Enum.filter(Nodes.list_nodes(), &ready_to_create?/1),
       managed_release: managed_release,
       managed_targets: managed_targets,
       managed_rollout: ManagedRollout.current()
     )
-    |> stream(:instances, instances, reset: true, dom_id: &"instance-#{&1.id}")
+    |> stream(:instances, rows, reset: true, dom_id: &"instance-#{&1.instance.id}")
   end
 
   defp active_managed_rollout?(%{status: status}), do: status in ["running", "paused"]
@@ -453,6 +484,15 @@ defmodule BastionWeb.InstanceLive.Index do
   end
 
   defp selected_rollout_targets(_, _), do: []
+
+  defp capture_rollout_preview(socket) do
+    assign(socket,
+      rollout_preview: %{
+        release: socket.assigns.managed_release,
+        targets: socket.assigns.managed_targets
+      }
+    )
+  end
 
   defp rollout_preview_id(value) do
     :crypto.hash(:sha256, :erlang.term_to_binary(value)) |> Base.url_encode64(padding: false)
@@ -496,7 +536,20 @@ defmodule BastionWeb.InstanceLive.Index do
     )
   end
 
-  defp close_create(socket), do: push_patch(socket, to: ~p"/instances", replace: true)
+  defp close_create(socket) do
+    socket
+    |> push_event("franchise-draft-discarded", %{id: socket.assigns.create_draft["instance_id"]})
+    |> push_patch(to: list_path(socket.assigns.search), replace: true)
+  end
+
+  defp list_path(search, draft \\ nil) do
+    params = if search == "", do: %{}, else: %{q: search}
+    params = if draft, do: Map.put(params, :draft, draft), else: params
+    ~p"/instances?#{params}"
+  end
+
+  defp instance_path(id, ""), do: ~p"/instances/#{id}"
+  defp instance_path(id, search), do: ~p"/instances/#{id}?#{%{q: search}}"
 
   defp assign_create(socket, draft, step, message \\ nil) do
     token = Phoenix.Token.sign(socket, @draft_salt, {socket.assigns.current_admin, draft, step})
@@ -606,46 +659,72 @@ defmodule BastionWeb.InstanceLive.Index do
       page_title={@page_title}
       current_path="/instances"
     >
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <p class="text-sm text-base-content/60">Всего {@instance_count}</p>
-        <div class="flex flex-wrap gap-2">
+      <div class="bs-infra-toolbar">
+        <.form
+          for={to_form(%{"search" => @search})}
+          id="instance-search"
+          phx-change="search"
+          class="bs-franchise-search"
+        >
+          <.icon name="search" class="size-4" />
+          <.input
+            type="search"
+            id="franchise-search"
+            name="search"
+            value={@search}
+            aria-label="Поиск по названию и домену"
+            placeholder="Название или домен"
+            class="bs-input"
+            phx-debounce="300"
+          />
+        </.form>
+
+        <div class="flex flex-wrap items-center gap-2">
           <button
             id="managed-create-open"
             type="button"
-            class="btn btn-primary btn-sm"
+            class="bs-button bs-button-primary"
             phx-click="open_create"
           >
-            <.icon name="hero-plus" class="size-4" /> Создать франшизу
+            <.icon name="plus" class="size-4" /> Создать франшизу
           </button>
-          <button
-            id="managed-rollout-open"
-            type="button"
-            class="btn btn-outline btn-sm"
-            phx-click="open_managed_rollout"
+          <.infrastructure_menu
+            id="franchise-actions"
+            label="Действия с франшизами"
           >
-            Обновить управляемые франшизы
-          </button>
-          <span
-            :if={active_managed_rollout?(@managed_rollout)}
-            id="managed-rollout-indicator"
-            class="badge badge-info"
-          >
-            Обновление: {update_status(@managed_rollout.status)}
-          </span>
-          <button
-            :if={@instance_count > 0}
-            id="check-images"
-            type="button"
-            class="btn btn-ghost btn-sm"
-            phx-click="check_images"
-            disabled={@checking_images?}
-          >
-            <.icon name="hero-magnifying-glass" class="size-4" /> {if @checking_images?,
-              do: "Проверяем…",
-              else: "Проверить обновления"}
-          </button>
+            <button
+              id="managed-rollout-open"
+              type="button"
+              class="bs-menu-item"
+              phx-click="open_managed_rollout"
+            >
+              <.icon name="refresh-cw" class="size-4" /> Обновить управляемые франшизы
+            </button>
+            <button
+              :if={@instance_count > 0}
+              id="check-images"
+              type="button"
+              class="bs-menu-item"
+              phx-click="check_images"
+              disabled={@checking_images?}
+            >
+              <.icon name="search" class="size-4" />
+              {if @checking_images?, do: "Проверяем…", else: "Проверить обновления"}
+            </button>
+          </.infrastructure_menu>
         </div>
       </div>
+
+      <button
+        :if={@managed_rollout}
+        id="managed-rollout-indicator"
+        type="button"
+        class="bs-franchise-run bs-link"
+        phx-click="open_managed_rollout"
+      >
+        <.status_badge label={update_status(@managed_rollout.status)} tone={:info} />
+        Результаты обновления {@managed_rollout.version}
+      </button>
 
       <.create_wizard
         :if={@create_step}
@@ -658,193 +737,170 @@ defmodule BastionWeb.InstanceLive.Index do
         confirm_cancel={@create_cancel_confirm?}
       />
 
-      <div
+      <.infrastructure_dialog
         :if={@managed_rollout_open?}
         id="managed-rollout-dialog"
-        phx-hook="NodeWizard"
-        phx-window-keydown="close_managed_rollout"
-        phx-key="Escape"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="managed-rollout-title"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+        title="Обновление франшиз"
+        return_focus="franchise-actions"
+        close_event="close_managed_rollout"
+        request_close
       >
-        <section class="max-h-[calc(100dvh-2rem)] w-full max-w-xl space-y-4 overflow-y-auto rounded-xl border border-base-300 bg-base-100 p-5 shadow-xl sm:p-6">
-          <div class="flex items-start justify-between gap-4">
-            <h2 id="managed-rollout-title" class="text-lg font-semibold">
-              Обновить управляемые франшизы
-            </h2>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              aria-label="Закрыть"
-              phx-click="close_managed_rollout"
-            >✕</button>
-          </div>
-          <.form
-            for={to_form(@managed_rollout_draft, as: :managed_rollout)}
-            id="managed-rollout-form"
-            phx-change="managed_rollout_change"
-            phx-submit="managed_rollout"
-            class="space-y-3"
+        <.form
+          for={to_form(@managed_rollout_draft, as: :managed_rollout)}
+          id="managed-rollout-form"
+          phx-change="managed_rollout_change"
+          phx-submit="managed_rollout"
+          class="bs-infra-form"
+        >
+          <input
+            type="hidden"
+            name="managed_rollout[release_preview]"
+            value={rollout_preview_id(@rollout_preview.release)}
+          />
+          <input
+            type="hidden"
+            name="managed_rollout[fleet_preview]"
+            value={rollout_preview_id(@rollout_preview.targets |> Enum.map(& &1.id) |> Enum.sort())}
+          />
+          <p id="managed-rollout-release" class="text-sm">
+            Доступный релиз: {case @rollout_preview.release do
+              {:ok, release} -> release.version
+              _ -> "не найден"
+            end}
+          </p>
+          <.input
+            name="managed_rollout[scope]"
+            type="select"
+            value={@managed_rollout_draft["scope"]}
+            label="Состав"
+            options={[{"Все управляемые", "all"}, {"Выбрать франшизы", "selected"}]}
+          />
+          <div
+            :if={@managed_rollout_draft["scope"] == "selected"}
+            id="managed-rollout-choices"
+            class="grid gap-2 sm:grid-cols-2"
           >
-            <input
-              type="hidden"
-              name="managed_rollout[release_preview]"
-              value={rollout_preview_id(@managed_release)}
-            />
-            <input
-              type="hidden"
-              name="managed_rollout[fleet_preview]"
-              value={rollout_preview_id(@managed_targets |> Enum.map(& &1.id) |> Enum.sort())}
-            />
-            <p id="managed-rollout-release" class="text-sm">
-              Доступный релиз: {case @managed_release do
-                {:ok, release} -> release.version
-                _ -> "не найден"
-              end}
-            </p>
-            <.input
-              name="managed_rollout[scope]"
-              type="select"
-              value={@managed_rollout_draft["scope"]}
-              label="Состав"
-              options={[{"Все управляемые", "all"}, {"Выбрать франшизы", "selected"}]}
-            />
-            <div
-              :if={@managed_rollout_draft["scope"] == "selected"}
-              id="managed-rollout-choices"
-              class="grid gap-2 sm:grid-cols-2"
-            >
-              <label :for={instance <- @managed_targets} class="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  name="managed_rollout[instance_ids][]"
-                  value={instance.id}
-                  checked={instance.id in @managed_rollout_draft["instance_ids"]}
-                  class="checkbox checkbox-sm"
-                />
-                {instance.name}
-              </label>
-            </div>
-            <.input
-              name="managed_rollout[canary_id]"
-              type="select"
-              value={@managed_rollout_draft["canary_id"]}
-              label="Контрольная франшиза"
-              options={
-                Enum.map(
-                  selected_rollout_targets(@managed_targets, @managed_rollout_draft),
-                  &{&1.name, &1.id}
-                )
-              }
-              prompt="Выберите франшизу"
-              required
-            />
-            <p class="text-sm text-base-content/70">
-              Сначала обновится контрольная франшиза. Остальные начнут обновляться после её проверки.
-            </p>
-            <p id="managed-rollout-count" class="text-sm font-medium">
-              Целей: {length(selected_rollout_targets(@managed_targets, @managed_rollout_draft))}
-            </p>
-            <p
-              :if={not match?({:ok, _}, @managed_release)}
-              id="managed-rollout-unavailable"
-              class="text-sm text-warning"
-            >
-              Доступный релиз не найден.
-            </p>
-            <p
-              :if={@managed_targets == [] and match?({:ok, _}, @managed_release)}
-              id="managed-rollout-empty"
-              class="text-sm text-warning"
-            >
-              Нет франшиз, готовых к обновлению.
-            </p>
-            <p
-              :if={
-                @managed_rollout_draft["scope"] == "selected" and
-                  selected_rollout_targets(@managed_targets, @managed_rollout_draft) == []
-              }
-              id="managed-rollout-no-selection"
-              class="text-sm text-warning"
-            >
-              Выберите хотя бы одну франшизу.
-            </p>
-            <p
-              :if={active_managed_rollout?(@managed_rollout)}
-              id="managed-rollout-active"
-              class="text-sm text-warning"
-            >
-              Обновление уже выполняется или приостановлено.
-            </p>
-            <p
-              :if={@managed_rollout_error}
-              id="managed-rollout-error"
-              role="alert"
-              class="text-sm text-error"
-            >
-              {@managed_rollout_error}
-            </p>
-            <button
-              id="managed-rollout-start"
-              class="btn btn-primary btn-sm"
-              disabled={
-                @managed_targets == [] or not match?({:ok, _}, @managed_release) or
-                  active_managed_rollout?(@managed_rollout) or
-                  selected_rollout_targets(@managed_targets, @managed_rollout_draft) == [] or
-                  @managed_rollout_draft["canary_id"] not in Enum.map(
-                    selected_rollout_targets(@managed_targets, @managed_rollout_draft),
-                    & &1.id
-                  )
-              }
-            >Начать обновление</button>
-          </.form>
-          <div :if={@managed_rollout} id="managed-rollout-progress" class="text-sm space-y-2">
-            <p>
-              Релиз {@managed_rollout.version} · {update_status(@managed_rollout.status)} · {Enum.count(
-                @managed_rollout.items,
-                &(&1.status == "ok")
-              )} из {length(@managed_rollout.items)}.
-            </p>
-            <p :if={@managed_rollout.paused_reason} class="text-warning">
-              {@managed_rollout.paused_reason}
-            </p>
-            <button
-              :if={@managed_rollout.status == "running"}
-              phx-click="managed_rollout_pause"
-              phx-value-id={@managed_rollout.id}
-              class="btn btn-ghost btn-sm"
-            >Приостановить очередь</button>
-            <button
-              :if={@managed_rollout.status == "paused"}
-              phx-click="managed_rollout_resume"
-              phx-value-id={@managed_rollout.id}
-              class="btn btn-warning btn-sm"
-            >Продолжить очередь</button>
-            <ul class="space-y-1">
-              <li :for={item <- Enum.sort_by(@managed_rollout.items, & &1.position)}>
-                {item.instance.name} — {update_status(item.status)}<span :if={item.error}>: {item.error}</span>
-              </li>
-            </ul>
+            <label :for={instance <- @rollout_preview.targets} class="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                name="managed_rollout[instance_ids][]"
+                value={instance.id}
+                checked={instance.id in @managed_rollout_draft["instance_ids"]}
+                class="size-4 accent-[var(--bs-primary)]"
+              />
+              {instance.name}
+            </label>
           </div>
-        </section>
-      </div>
-
-      <form id="instance-search" phx-change="search" class="max-w-sm">
-        <.input
-          name="search"
-          value={@search}
-          label="Поиск по названию и домену"
-          phx-debounce="300"
-        />
-      </form>
+          <.input
+            name="managed_rollout[canary_id]"
+            type="select"
+            value={@managed_rollout_draft["canary_id"]}
+            label="Контрольная франшиза"
+            options={
+              Enum.map(
+                selected_rollout_targets(@rollout_preview.targets, @managed_rollout_draft),
+                &{&1.name, &1.id}
+              )
+            }
+            prompt="Выберите франшизу"
+            required
+          />
+          <p class="text-sm bs-infra-muted">
+            Сначала обновится контрольная франшиза. Остальные начнут обновляться после её проверки.
+          </p>
+          <p id="managed-rollout-count" class="text-sm font-medium">
+            Целей: {length(selected_rollout_targets(@rollout_preview.targets, @managed_rollout_draft))}
+          </p>
+          <p
+            :if={not match?({:ok, _}, @rollout_preview.release)}
+            id="managed-rollout-unavailable"
+            class="text-sm bs-infra-muted"
+          >
+            Доступный релиз не найден.
+          </p>
+          <p
+            :if={@rollout_preview.targets == [] and match?({:ok, _}, @rollout_preview.release)}
+            id="managed-rollout-empty"
+            class="text-sm bs-infra-muted"
+          >
+            Нет франшиз, готовых к обновлению.
+          </p>
+          <p
+            :if={
+              @managed_rollout_draft["scope"] == "selected" and
+                selected_rollout_targets(@rollout_preview.targets, @managed_rollout_draft) == []
+            }
+            id="managed-rollout-no-selection"
+            class="text-sm bs-infra-muted"
+          >
+            Выберите хотя бы одну франшизу.
+          </p>
+          <p
+            :if={active_managed_rollout?(@managed_rollout)}
+            id="managed-rollout-active"
+            class="text-sm bs-infra-muted"
+          >
+            Обновление уже выполняется или приостановлено.
+          </p>
+          <p
+            :if={@managed_rollout_error}
+            id="managed-rollout-error"
+            role="alert"
+            class="bs-alert bs-danger"
+          >
+            {@managed_rollout_error}
+          </p>
+          <button
+            id="managed-rollout-start"
+            class="bs-button bs-button-primary"
+            phx-disable-with="Запускаем…"
+            disabled={
+              @rollout_preview.targets == [] or not match?({:ok, _}, @rollout_preview.release) or
+                active_managed_rollout?(@managed_rollout) or
+                selected_rollout_targets(@rollout_preview.targets, @managed_rollout_draft) == [] or
+                @managed_rollout_draft["canary_id"] not in Enum.map(
+                  selected_rollout_targets(@rollout_preview.targets, @managed_rollout_draft),
+                  & &1.id
+                )
+            }
+          >Начать обновление</button>
+        </.form>
+        <div :if={@managed_rollout} id="managed-rollout-progress" class="bs-infra-divider space-y-2">
+          <p>
+            Релиз {@managed_rollout.version} · {update_status(@managed_rollout.status)} · {Enum.count(
+              @managed_rollout.items,
+              &(&1.status == "ok")
+            )} из {length(@managed_rollout.items)}.
+          </p>
+          <p :if={@managed_rollout.paused_reason} class="bs-infra-muted">
+            {@managed_rollout.paused_reason}
+          </p>
+          <button
+            :if={@managed_rollout.status == "running"}
+            phx-click="managed_rollout_pause"
+            phx-value-id={@managed_rollout.id}
+            class="bs-button bs-button-outline"
+          >Приостановить очередь</button>
+          <button
+            :if={@managed_rollout.status == "paused"}
+            phx-click="managed_rollout_resume"
+            phx-value-id={@managed_rollout.id}
+            class="bs-button bs-button-outline"
+          >Продолжить очередь</button>
+          <ul class="space-y-1">
+            <li :for={item <- Enum.sort_by(@managed_rollout.items, & &1.position)} class="break-words">
+              <.link navigate={instance_path(item.instance_id, @search)} class="bs-link">{item.instance.name}</.link>
+              · {update_status(item.status)}<span :if={item.error}> · {item.error}</span>
+            </li>
+          </ul>
+        </div>
+      </.infrastructure_dialog>
 
       <p
         :if={@image_result}
         id="image-check-result"
         role="status"
-        class="text-sm text-base-content/60"
+        class="bs-alert"
       >
         {@image_result}
       </p>
@@ -853,13 +909,15 @@ defmodule BastionWeb.InstanceLive.Index do
         :if={@rollout.status != :idle}
         id="rollout"
         class={[
-          "alert text-sm",
-          @rollout.status == :running && "alert-info",
-          @rollout.status == :done && "alert-success",
-          @rollout.status in [:failed, :cancelled] && "alert-warning"
+          "bs-alert text-sm",
+          @rollout.status in [:failed, :cancelled] && "bs-danger"
         ]}
       >
-        <span :if={@rollout.status == :running} class="loading loading-spinner loading-sm"></span>
+        <.icon
+          :if={@rollout.status == :running}
+          name="refresh-cw"
+          class="size-4 motion-safe:animate-spin"
+        />
         <div>
           <div class="font-semibold">{rollout_title(@rollout)}</div>
           <div class="text-xs">
@@ -871,97 +929,88 @@ defmodule BastionWeb.InstanceLive.Index do
         </div>
       </div>
 
-      <div
-        :if={@instance_count == 0}
-        id="instances-empty"
-        class="py-16 text-center text-base-content/60"
-      >
-        Франшизы пока не найдены.
-      </div>
-
-      <div
-        :if={@instance_count > 0}
-        class="rounded-xl border border-base-300 bg-base-100"
-      >
-        <table id="instances" class="block w-full border-collapse text-left sm:table">
-          <thead class="hidden sm:table-header-group">
+      <div class="bs-infra-card">
+        <table
+          id="instances"
+          class="bs-infra-table bs-franchise-table"
+          hidden={@instance_count == 0}
+          data-slot="table"
+        >
+          <thead>
             <tr>
-              <th class="px-5 py-3 text-xs font-medium text-base-content/50">Франшиза</th>
-              <th class="px-5 py-3 text-xs font-medium text-base-content/50">Сервер</th>
-              <th class="px-5 py-3 text-xs font-medium text-base-content/50">Версия сайта</th>
-              <th class="px-5 py-3 text-xs font-medium text-base-content/50">Админка</th>
-              <th class="px-5 py-3 text-xs font-medium text-base-content/50">Сайт</th>
+              <th scope="col">Франшиза</th>
+              <th scope="col">Сайт</th>
+              <th scope="col">Сервер</th>
+              <th scope="col">Версия</th>
+              <th scope="col">Ссылки</th>
             </tr>
           </thead>
-          <tbody id="instance-rows" phx-update="stream" class="block sm:table-row-group">
-            <tr
-              :for={{id, instance} <- @streams.instances}
-              id={id}
-              class="grid grid-cols-2 gap-x-3 gap-y-3 border-b border-base-300 p-4 last:border-b-0 transition-colors hover:bg-base-200/50 sm:table-row sm:p-0"
-            >
-              <td class="col-span-2 min-w-0 p-0 sm:table-cell sm:px-5 sm:py-4">
-                <.link
-                  navigate={~p"/instances/#{instance.id}"}
-                  class="block break-words font-semibold leading-snug hover:underline focus-visible:underline sm:inline"
-                >
+          <tbody id="instance-rows" phx-update="stream">
+            <tr :for={{id, row} <- @streams.instances} id={id}>
+              <% instance = row.instance %>
+              <td>
+                <.link navigate={instance_path(instance.id, @search)} class="bs-link font-semibold">
                   {instance.name}
                 </.link>
+                <p :if={instance.hosts["site"]} class="bs-infra-muted text-xs">
+                  {instance.hosts["site"]}
+                </p>
+              </td>
+              <td data-label="Сайт">
+                <.site_state row={row} />
                 <div
-                  :if={
-                    @health[instance.id].level != :ok ||
-                      get_in(instance.external || %{}, ["site", "ok"]) == false
-                  }
+                  :if={row.state != :down and row.health in [:down, :warning, :offline]}
                   id={"problem-#{instance.id}"}
-                  class="mt-1 text-xs"
+                  class="mt-1"
                 >
-                  <.site_status instance={instance} level={@health[instance.id].level} />
+                  <.health_badge level={row.health} />
                 </div>
               </td>
-              <td id={"instance-server-#{instance.id}"} class="p-0 sm:table-cell sm:px-5 sm:py-4">
+              <td id={"instance-server-#{instance.id}"} data-label="Сервер">
                 <.link
-                  :if={@placements[instance.id]}
-                  navigate={~p"/nodes/#{@placements[instance.id].node_id}"}
-                  class="link text-sm"
-                >{@placements[instance.id] && @placements[instance.id].node.name}</.link>
+                  :if={row.placement}
+                  navigate={~p"/nodes/#{row.placement.node_id}"}
+                  class="bs-link"
+                >{row.placement.node.name}</.link>
                 <span
-                  :if={!@placements[instance.id]}
-                  title={
-                    if instance.transport != "node",
-                      do:
-                        "Франшиза подключена через Agent. Сервером этой установки Bastion не управляет"
-                  }
-                  class="text-sm text-base-content/60"
+                  :if={!row.placement}
+                  title={if instance.transport != "node", do: "Франшиза подключена через Agent"}
+                  class="bs-infra-muted"
                 >
                   {cond do
                     instance.transport != "node" -> "Вне управления Bastion"
-                    MapSet.member?(@creating_instances, instance.id) -> "Размещение готовится"
+                    row.creating? -> "Размещение готовится"
                     true -> "Сервер не назначен"
                   end}
                 </span>
               </td>
-              <td class="p-0 sm:table-cell sm:px-5 sm:py-4" id={"version-#{instance.id}"}>
-                <div class="mb-1 text-xs text-base-content/50 sm:hidden">Версия сайта</div>
-                <.version_cell version={@versions[instance.id]} />
+              <td data-label="Версия" id={"version-#{instance.id}"}>
+                <.version_cell version={row.version} />
               </td>
-              <td class="min-w-0 border-t border-base-200 p-0 pt-3 sm:table-cell sm:border-0 sm:px-5 sm:py-4">
-                <.open_link
-                  id={"server-open-#{instance.id}"}
-                  host={instance.hosts["api"]}
-                  kind="server"
-                  instance_name={instance.name}
-                />
-              </td>
-              <td class="min-w-0 border-t border-base-200 p-0 pt-3 sm:table-cell sm:border-0 sm:px-5 sm:py-4">
-                <.open_link
-                  id={"client-open-#{instance.id}"}
-                  host={instance.hosts["site"]}
-                  kind="client"
-                  instance_name={instance.name}
-                />
+              <td>
+                <div class="flex flex-wrap items-center gap-x-3">
+                  <.open_link
+                    id={"server-open-#{instance.id}"}
+                    host={instance.hosts["api"]}
+                    kind="server"
+                    instance_name={instance.name}
+                    compact
+                  />
+                  <.open_link
+                    id={"client-open-#{instance.id}"}
+                    host={instance.hosts["site"]}
+                    kind="client"
+                    instance_name={instance.name}
+                    compact
+                  />
+                </div>
               </td>
             </tr>
           </tbody>
         </table>
+        <p :if={@instance_count == 0} id="instances-empty" class="bs-infra-empty">
+          {if @search == "", do: "Франшиз пока нет.", else: "По этому запросу франшизы не найдены."}
+        </p>
       </div>
     </Layouts.app>
     """

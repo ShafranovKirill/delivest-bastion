@@ -2,7 +2,8 @@ defmodule BastionWeb.DomainLive.Index do
   use BastionWeb, :live_view
   alias Bastion.Domains
   alias Bastion.Domains.Domain
-  import BastionWeb.Shared.Status, only: [domain_dns_label: 1, domain_state_label: 1]
+  import BastionWeb.Shared.InfrastructureComponents
+  import BastionWeb.Shared.Status, only: [domain_dns_label: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -87,109 +88,119 @@ defmodule BastionWeb.DomainLive.Index do
       page_title={@page_title}
       current_path="/domains"
     >
-      <div class="flex justify-end">
-        <button id="open-domain-create" type="button" class="btn btn-primary" phx-click="open_create">
-          Добавить домен
-        </button>
+      <div class="bs-infra-toolbar">
+        <p class="bs-infra-muted text-sm">Всего: {@domain_count}</p>
+        <.button
+          id="open-domain-create"
+          type="button"
+          class="bs-button bs-button-primary"
+          phx-click="open_create"
+        >
+          <.icon name="plus" class="size-4" /> Добавить домен
+        </.button>
       </div>
-      <div
+      <.infrastructure_dialog
         :if={@show_create?}
         id="domain-create-dialog"
-        phx-hook="NodeWizard"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="domain-create-title"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        phx-window-keydown="close_create"
-        phx-key="Escape"
+        title="Добавить домен"
+        description="Добавьте адрес в реестр Bastion, чтобы позже привязать его к франшизе."
+        return_focus="open-domain-create"
+        close_event="close_create"
       >
-        <section class="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-base-100 p-6 shadow-xl">
-          <h2 id="domain-create-title" class="text-xl font-semibold">Добавить домен</h2>
-          <p class="mt-2 text-sm text-base-content/70">
-            Добавьте адрес в реестр Bastion, чтобы позже привязать его к франшизе.
-          </p>
-          <.form
-            for={@form}
-            id="new-domain"
-            phx-change="change_create"
-            phx-submit="create"
-            class="mt-5 space-y-5"
-          >
-            <div>
-              <.input
-                field={@form[:hostname]}
-                label="Адрес домена"
-                placeholder="pizza.example.com"
-                phx-debounce="300"
-                required
-              />
-              <p class="mt-1 text-xs text-base-content/60">
-                Введите адрес без https://, порта и пути.
-              </p>
-            </div>
-            <div>
-              <.input
-                field={@form[:dns_mode]}
-                type="select"
-                options={[
-                  {"У другого DNS-провайдера", "external"},
-                  {"Через подключённый REG.RU", "regru"}
-                ]}
-                label="Где настраиваются DNS-записи?"
-              />
-              <p class="mt-1 text-xs text-base-content/60">{dns_mode_help(@form[:dns_mode].value)}</p>
-            </div>
-            <div :if={@form[:dns_mode].value == "regru"}>
-              <.input
-                field={@form[:zone]}
-                label="DNS-зона в REG.RU"
-                placeholder="example.com"
-                phx-debounce="300"
-                required
-              />
-              <p class="mt-1 text-xs text-base-content/60">
-                Зона — домен, внутри которого провайдер хранит записи этого адреса.
-              </p>
-            </div>
-            <div id="domain-create-summary" class="rounded-lg bg-base-200 p-3 text-sm">
-              <p>Адрес: <strong>{normalized_address(@form[:hostname].value)}</strong></p>
-              <p>DNS: {domain_dns_label(@form[:dns_mode].value)}</p>
-              <p :if={@form[:dns_mode].value == "regru"}>
-                Зона: {normalized_address(@form[:zone].value)}
-              </p>
-            </div>
-            <div class="flex justify-end gap-2">
-              <button type="button" class="btn btn-ghost" phx-click="close_create">Отмена</button>
-              <button type="submit" class="btn btn-primary">Добавить домен</button>
-            </div>
-          </.form>
-        </section>
-      </div>
-      <div id="domains" class="overflow-x-auto rounded-xl border border-base-300">
-        <table class="table">
+        <.form
+          for={@form}
+          id="new-domain"
+          phx-change="change_create"
+          phx-submit="create"
+          class="bs-infra-form"
+        >
+          <div>
+            <.input
+              field={@form[:hostname]}
+              label="Адрес домена"
+              placeholder="pizza.example.com"
+              phx-debounce="300"
+              required
+            />
+            <p class="mt-1 text-xs bs-infra-muted">
+              Введите адрес без https://, порта и пути.
+            </p>
+          </div>
+          <div>
+            <.input
+              field={@form[:dns_mode]}
+              type="select"
+              options={[
+                {"У другого DNS-провайдера", "external"},
+                {"Через подключённый REG.RU", "regru"}
+              ]}
+              label="Где настраиваются DNS-записи?"
+            />
+            <p class="mt-1 text-xs bs-infra-muted">{dns_mode_help(@form[:dns_mode].value)}</p>
+          </div>
+          <div :if={@form[:dns_mode].value == "regru"}>
+            <.input
+              field={@form[:zone]}
+              label="DNS-зона в REG.RU"
+              placeholder="example.com"
+              phx-debounce="300"
+              required
+            />
+            <p class="mt-1 text-xs bs-infra-muted">
+              Зона — домен, внутри которого провайдер хранит записи этого адреса.
+            </p>
+          </div>
+          <div id="domain-create-summary" class="bs-infra-callout">
+            <p>Адрес: <strong>{normalized_address(@form[:hostname].value)}</strong></p>
+            <p>DNS: {domain_dns_label(@form[:dns_mode].value)}</p>
+            <p :if={@form[:dns_mode].value == "regru"}>
+              Зона: {normalized_address(@form[:zone].value)}
+            </p>
+          </div>
+          <div class="bs-infra-actions">
+            <button type="button" class="bs-button" phx-click="close_create">Отмена</button>
+            <button
+              type="submit"
+              class="bs-button bs-button-primary"
+              phx-disable-with="Добавляем…"
+            >Добавить домен</button>
+          </div>
+        </.form>
+      </.infrastructure_dialog>
+      <div id="domains" class="bs-infra-card">
+        <table class="bs-infra-table" data-slot="table">
           <thead>
             <tr>
-              <th>Адрес</th><th>Зона</th><th>DNS</th><th>Состояние</th><th>Франшиза</th>
+              <th scope="col">Адрес</th><th scope="col">DNS</th><th scope="col">Состояние</th><th scope="col">
+                Франшиза
+              </th>
             </tr>
           </thead>
           <tbody id="domain-rows" phx-update="stream">
             <tr :for={{dom_id, domain} <- @streams.domains} id={dom_id}>
               <td>
-                <.link navigate={~p"/domains/#{domain.id}"} class="link">{domain.hostname}</.link>
+                <.link navigate={~p"/domains/#{domain.id}"} class="bs-link font-medium">{domain.hostname}</.link>
               </td>
-              <td>{domain.zone || "—"}</td><td>{domain_dns_label(domain.dns_mode)}</td><td>
-                {domain_state_label(domain.state)}
+              <td data-label="DNS">
+                {domain_dns_label(domain.dns_mode)}
+                <p :if={domain.zone} class="bs-infra-muted text-xs">{domain.zone}</p>
               </td>
-              <td :if={active_binding(domain)}>
-                <.link navigate={~p"/instances/#{active_binding(domain).instance_id}"} class="link">
+              <td data-label="Состояние"><.domain_badge state={domain.state} /></td>
+              <td :if={active_binding(domain)} data-label="Франшиза">
+                <.link
+                  navigate={~p"/instances/#{active_binding(domain).instance_id}"}
+                  class="bs-link font-medium"
+                >
                   {active_binding(domain).instance.name}
                 </.link>
               </td>
-              <td :if={!active_binding(domain)}>Свободен</td>
+              <td :if={!active_binding(domain)} data-label="Франшиза" class="bs-infra-muted">
+                —
+              </td>
             </tr>
           </tbody>
         </table>
-        <p :if={@domain_count == 0} class="p-4">Адресов пока нет.</p>
+        <p :if={@domain_count == 0} class="bs-infra-empty">Адресов пока нет.</p>
       </div>
     </Layouts.app>
     """

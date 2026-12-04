@@ -41,7 +41,7 @@ defmodule BastionWeb.DomainLiveTest do
     assert has_element?(show, "#domain-details dd", "Свободен")
     assert has_element?(show, "#domain-details dd", "Клиент")
     assert has_element?(show, "#domain-details dd", "Другой DNS-провайдер")
-    assert has_element?(show, "#reserve-domain h2", "Привязать к франшизе")
+    assert has_element?(show, "#reserve-domain-panel h2", "Привязать к франшизе")
 
     show
     |> form("#reserve-domain",
@@ -68,15 +68,15 @@ defmodule BastionWeb.DomainLiveTest do
 
     {:ok, observed_show, _} = live(conn, ~p"/domains/#{domain.id}")
     assert render(observed_show) =~ "Авторитетный DNS"
-    assert has_element?(observed_show, "#binding-#{binding.id} td", "1.1.1.1")
-    assert has_element?(observed_show, "#binding-#{binding.id} td", "8.8.8.8")
+    assert has_element?(observed_show, "#dns-panel-#{binding.id} dd", "Авторитетный DNS: 1.1.1.1")
+    assert has_element?(observed_show, "#dns-panel-#{binding.id} dd", "Публичный DNS: 8.8.8.8")
 
     binding
     |> Ecto.Changeset.change(observed_records: %{"addresses" => ["9.9.9.9"]})
     |> Bastion.Repo.update!()
 
     {:ok, legacy_show, _} = live(conn, ~p"/domains/#{domain.id}")
-    assert has_element?(legacy_show, "#binding-#{binding.id} td", "9.9.9.9")
+    assert has_element?(legacy_show, "#dns-panel-#{binding.id} dd", "Публичный DNS: 9.9.9.9")
 
     {:ok, index, _} = live(conn, ~p"/domains")
     assert has_element?(index, "#domain-#{domain.id} a[href='/instances/#{instance_id}']", "Cafe")
@@ -99,7 +99,7 @@ defmodule BastionWeb.DomainLiveTest do
     |> render_submit()
 
     assert has_element?(index, "#new-domain")
-    assert has_element?(index, "label:has(#domain_hostname) + .text-error")
+    assert has_element?(index, "#domain_hostname[aria-describedby=\"domain_hostname-error-0\"]")
     assert Domains.list_domains() == []
   end
 
@@ -120,7 +120,7 @@ defmodule BastionWeb.DomainLiveTest do
     |> form("#new-domain", domain: %{zone: "other.com"})
     |> render_change()
 
-    assert has_element?(index, "label:has(#domain_zone) + .text-error")
+    assert has_element?(index, "#domain_zone[aria-describedby=\"domain_zone-error-0\"]")
     assert Domains.list_domains() == []
 
     index
@@ -148,7 +148,7 @@ defmodule BastionWeb.DomainLiveTest do
     |> form("#new-domain", domain: %{hostname: "pizza.example.com"})
     |> render_submit()
 
-    assert has_element?(index, "label:has(#domain_hostname) + .text-error")
+    assert has_element?(index, "#domain_hostname[aria-describedby=\"domain_hostname-error-0\"]")
     assert length(Domains.list_domains()) == 1
   end
 

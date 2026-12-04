@@ -2,25 +2,26 @@ defmodule BastionWeb.InstanceLive.Components do
   use BastionWeb, :html
 
   alias BastionWeb.InstanceLive.Links
+  import BastionWeb.Shared.Status, only: [status_badge: 1]
 
   @levels %{
-    ok: {"badge-success", "Работает"},
-    warning: {"badge-warning", "Предупреждения"},
-    down: {"badge-error", "Ошибки"},
-    offline: {"badge-neutral", "Нет свежих данных"},
-    stopped: {"badge-info", "Выключен"},
-    maintenance: {"badge-info", "Обслуживание"},
-    unknown: {"badge-ghost", "Нет данных"}
+    ok: {:success, "Работает"},
+    warning: {:warning, "Предупреждения"},
+    down: {:error, "Ошибки"},
+    offline: {:muted, "Нет свежих данных"},
+    stopped: {:info, "Выключен"},
+    maintenance: {:info, "Обслуживание"},
+    unknown: {:muted, "Нет данных"}
   }
 
   attr :level, :atom, required: true
 
   def health_badge(assigns) do
-    {class, label} = Map.fetch!(@levels, assigns.level)
-    assigns = assign(assigns, class: class, label: label)
+    {tone, label} = Map.fetch!(@levels, assigns.level)
+    assigns = assign(assigns, tone: tone, label: label)
 
     ~H"""
-    <span class={["badge whitespace-nowrap", @class]}>{@label}</span>
+    <.status_badge label={@label} tone={@tone} />
     """
   end
 
@@ -28,6 +29,8 @@ defmodule BastionWeb.InstanceLive.Components do
   attr :host, :any, required: true
   attr :kind, :string, required: true
   attr :instance_name, :string, required: true
+
+  attr :compact, :boolean, default: false
 
   def open_link(assigns) do
     url =
@@ -46,12 +49,17 @@ defmodule BastionWeb.InstanceLive.Components do
       target="_blank"
       rel="noopener noreferrer"
       aria-label={"Открыть #{@label} #{@instance_name} в новой вкладке"}
-      class="inline-flex min-h-9 items-center gap-1 text-sm font-medium text-base-content/70 transition-colors hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      class={[
+        "bs-link inline-flex items-center gap-1 text-sm font-medium",
+        if(@compact, do: "min-h-7", else: "min-h-9")
+      ]}
     >
       {if @kind == "server", do: "Админка", else: "Сайт"}
-      <.icon name="hero-arrow-up-right" class="ml-1.5 size-4" />
+      <.icon name="arrow-up-right" class="size-3.5" />
     </a>
-    <span :if={!@url} id={@id} class="text-sm text-base-content/50">Не настроен</span>
+    <span :if={!@url} id={@id} class="bs-infra-muted text-xs">{if @kind == "server",
+      do: "Нет админки",
+      else: "Нет сайта"}</span>
     """
   end
 
@@ -111,63 +119,6 @@ defmodule BastionWeb.InstanceLive.Components do
         <% end %>
       </div>
     </div>
-    """
-  end
-
-  attr :instance, :any, required: true
-  attr :level, :atom, required: true
-
-  def site_status(assigns) do
-    external = assigns.instance.external || %{}
-
-    assigns =
-      assign(assigns,
-        unavailable?: get_in(external, ["site", "ok"]) == false
-      )
-
-    ~H"""
-    <span :if={@instance.stopped_at} class="badge badge-info whitespace-nowrap">Выключен</span>
-    <span :if={!@instance.stopped_at && @unavailable?} class="badge badge-error whitespace-nowrap">Недоступен</span>
-    <.health_badge :if={!@instance.stopped_at && !@unavailable? && @level != :ok} level={@level} />
-    """
-  end
-
-  attr :id, :string, required: true
-  attr :title, :string, required: true
-  attr :hint, :string, required: true
-  attr :icon, :string, required: true
-  attr :open, :boolean, default: false
-  slot :inner_block, required: true
-
-  def module_panel(assigns) do
-    ~H"""
-    <details
-      id={"module-" <> @id}
-      open={@open}
-      class="group/module rounded-xl border border-base-300 bg-base-100"
-    >
-      <summary
-        id={"tab-" <> @id}
-        phx-click="toggle_module"
-        phx-value-module={@id}
-        aria-controls={"module-content-" <> @id}
-        aria-expanded={@open}
-        class="flex cursor-pointer list-none items-center gap-3 rounded-xl px-4 py-4 transition-colors hover:bg-base-200/50 focus-visible:outline-2 focus-visible:outline-primary sm:px-5"
-      >
-        <span class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-base-200 text-base-content/60"><.icon
-          name={@icon}
-          class="size-5"
-        /></span>
-        <span class="min-w-0 flex-1"><span class="block font-semibold">{@title}</span><span class="block text-xs text-base-content/60">{@hint}</span></span>
-        <.icon
-          name="hero-chevron-down"
-          class="size-4 shrink-0 text-base-content/50 transition-transform group-open/module:rotate-180"
-        />
-      </summary>
-      <div id={"module-content-" <> @id} class="space-y-4 border-t border-base-200 p-4 sm:p-5">
-        {render_slot(@inner_block)}
-      </div>
-    </details>
     """
   end
 
@@ -236,24 +187,30 @@ defmodule BastionWeb.InstanceLive.Components do
 
   defdelegate action_label(action), to: Bastion.Instances
 
+  def command_status_info(status) do
+    case status do
+      "sent" -> {"Отправлено", :info}
+      "pending" -> {"В очереди", :info}
+      "running" -> {"Выполняется", :info}
+      "waiting_external" -> {"Ожидание", :warning}
+      "unknown" -> {"Результат неизвестен", :warning}
+      "ok" -> {"Готово", :success}
+      "error" -> {"Ошибка", :error}
+      other -> {other, :muted}
+    end
+  end
+
   attr :status, :string, required: true
 
   def command_status(assigns) do
+    {label, tone} = command_status_info(assigns.status)
+    assigns = assign(assigns, label: label, tone: tone)
+
     ~H"""
-    <span class={[
-      "badge badge-sm",
-      @status == "ok" && "badge-success",
-      @status == "error" && "badge-error",
-      @status in ["sent", "running"] && "badge-info"
-    ]}>
-      {case @status do
-        "sent" -> "отправлено"
-        "running" -> "выполняется"
-        "ok" -> "готово"
-        "error" -> "ошибка"
-        other -> other
-      end}
-    </span>
+    <BastionWeb.Shared.Status.status_badge
+      label={@label}
+      tone={@tone}
+    />
     """
   end
 end

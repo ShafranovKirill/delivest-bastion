@@ -22,6 +22,17 @@ defmodule Bastion.ManagedMove do
     )
   end
 
+  def last_attempt(instance_id) do
+    Repo.one(
+      from o in Operation,
+        where:
+          o.instance_id == ^instance_id and o.action == "instance_move" and
+            o.status in ["ok", "error"],
+        order_by: [desc: o.inserted_at],
+        limit: 1
+    )
+  end
+
   def reserve(instance_id, target_node_id, port, mode, evidence, actor)
       when mode in ~w(planned disaster) and is_binary(actor) and is_integer(port) and
              port in 1024..65_535 do

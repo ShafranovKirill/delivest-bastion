@@ -12,41 +12,11 @@
     <link rel="apple-touch-icon" href={~p"/icons/apple-touch-icon.png"} />
     <link rel="manifest" href="/manifest.webmanifest" />
     <.live_title default="Бастион" suffix=" · Бастион" phx-no-format>{assigns[:page_title]}</.live_title>
+    <script phx-track-static src={~p"/assets/js/theme-bootstrap.js"}>
+    </script>
+    <script defer phx-track-static src={~p"/assets/js/app.js"}>
+    </script>
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
-    <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
-    </script>
-    <script>
-      // The theme and the sidebar state are applied before the first paint.
-      (() => {
-        const systemTheme = () => matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-
-        const setTheme = (theme) => {
-          if (theme === "system") {
-            localStorage.removeItem("phx:theme");
-            document.documentElement.setAttribute("data-theme", systemTheme());
-            document.documentElement.setAttribute("data-theme-source", "system");
-          } else {
-            localStorage.setItem("phx:theme", theme);
-            document.documentElement.setAttribute("data-theme", theme);
-            document.documentElement.setAttribute("data-theme-source", "user");
-          }
-        };
-        if (localStorage.getItem("bastion:sidebar_collapsed") === "true") {
-          document.documentElement.setAttribute("data-sidebar-collapsed", "");
-        }
-        if (!document.documentElement.hasAttribute("data-theme")) {
-          setTheme(localStorage.getItem("phx:theme") || localStorage.getItem("theme") || "system");
-        }
-        window.addEventListener("storage", (e) => e.key === "phx:theme" && setTheme(e.newValue || "system"));
-        window.addEventListener("phx:set-theme", (e) => setTheme(e.target.dataset.phxTheme));
-
-        matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
-          if (document.documentElement.getAttribute("data-theme-source") === "system") {
-            document.documentElement.setAttribute("data-theme", systemTheme());
-          }
-        });
-      })();
-    </script>
   </head>
   <body>
     {@inner_content}

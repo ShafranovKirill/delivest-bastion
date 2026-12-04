@@ -18,6 +18,7 @@
 // To load it, simply add a second `<link>` to your `root.html.heex` file.
 
 // Include phoenix_html to handle method=PUT/DELETE in forms and buttons.
+import {installTheme} from "./theme"
 import "phoenix_html"
 // Establish Phoenix Socket and LiveView configuration.
 import {Socket} from "phoenix"
@@ -26,26 +27,31 @@ import {hooks as colocatedHooks} from "phoenix-colocated/bastion"
 import topbar from "../vendor/topbar"
 import {PushToggle, registerServiceWorker} from "./push"
 import {installShell} from "./shell"
-import {NodeWizard} from "./node_wizard"
+import {FranchiseDraft, installFranchiseDraftRecovery} from "./franchise_draft"
+import {ShadcnToast} from "./toast"
+import {LandingSettings} from "./landing_settings"
+import {InfrastructureDialog} from "./node_wizard"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, PushToggle, NodeWizard},
+  hooks: {...colocatedHooks, PushToggle, FranchiseDraft, LandingSettings, InfrastructureDialog, ShadcnToast},
 })
 
 // Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
+topbar.config({barColors: {0: "#64748b"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
 // connect if there are any LiveViews on the page
+installTheme()
 installShell()
+installFranchiseDraftRecovery()
 liveSocket.connect()
 
 // The service worker makes the bastion installable and receives the push alerts
-registerServiceWorker()
+registerServiceWorker().catch(() => {})
 
 // expose liveSocket on window for web console debug logs and latency simulation:
 // >> liveSocket.enableDebug()

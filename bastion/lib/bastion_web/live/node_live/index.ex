@@ -1,16 +1,20 @@
 defmodule BastionWeb.NodeLive.Index do
   use BastionWeb, :live_view
 
-  alias Bastion.Nodes
+  alias Bastion.{Fleet, Nodes}
   alias Bastion.Nodes.SshInstaller
   alias BastionWeb.NodeLive.Status
+  import BastionWeb.Shared.InfrastructureComponents
   import BastionWeb.Shared.Status, only: [status_badge: 1]
 
   @empty_ssh %{"name" => "", "host" => "", "port" => "22", "login" => "root", "fingerprint" => ""}
 
   @impl true
   def mount(_params, _session, socket) do
-    if connected?(socket), do: Nodes.subscribe()
+    if connected?(socket) do
+      Nodes.subscribe()
+      Process.send_after(self(), :refresh_resources, 15_000)
+    end
 
     {:ok,
      socket
@@ -24,7 +28,8 @@ defmodule BastionWeb.NodeLive.Index do
        credential: nil,
        wizard_error: nil,
        submitting?: false,
-       manual_registration?: false
+       manual_registration?: false,
+       manual_error: nil
      )
      |> load()}
   end
@@ -33,6 +38,8 @@ defmodule BastionWeb.NodeLive.Index do
   def handle_event("open_install", _, socket) do
     {:noreply,
      assign(socket,
+       manual_registration?: false,
+       registration_token: nil,
        wizard_step: 1,
        ssh: @empty_ssh,
        auth_method: "password",
@@ -87,18 +94,26 @@ defmodule BastionWeb.NodeLive.Index do
     {:noreply,
      assign(socket,
        manual_registration?: !socket.assigns.manual_registration?,
-       registration_token: nil
+       registration_token: nil,
+       manual_error: nil
      )}
+  end
+
+  def handle_event("close_manual", _, socket) do
+    {:noreply, assign(socket, manual_registration?: false, registration_token: nil)}
   end
 
   @impl true
   def handle_event("create", %{"node" => %{"name" => name}}, socket) do
     case Nodes.create_node(name) do
       {:ok, node, token} ->
-        {:noreply, socket |> assign(created_node: node, registration_token: token) |> load()}
+        {:noreply,
+         socket
+         |> assign(created_node: node, registration_token: token, manual_error: nil)
+         |> load()}
 
       {:error, _} ->
-        {:noreply, put_flash(socket, :error, "Укажите название сервера")}
+        {:noreply, assign(socket, :manual_error, {:error, "Укажите название сервера"})}
     end
   end
 
@@ -137,7 +152,20 @@ defmodule BastionWeb.NodeLive.Index do
   @impl true
   def handle_info(:nodes_updated, socket), do: {:noreply, load(socket)}
 
-  defp load(socket), do: assign(socket, nodes: Nodes.list_nodes())
+  def handle_info(:refresh_resources, socket) do
+    Process.send_after(self(), :refresh_resources, 15_000)
+    {:noreply, load(socket)}
+  end
+
+  defp load(socket) do
+    rows =
+      Enum.map(Nodes.list_nodes(), fn node ->
+        {node, Status.connection_label(node), Status.readiness_label(node),
+         Fleet.node_resources(node)}
+      end)
+
+    assign(socket, :rows, rows)
+  end
 
   defp validate_step(1, ssh, _method, _attrs, credential) do
     params =
@@ -193,219 +221,267 @@ defmodule BastionWeb.NodeLive.Index do
       page_title={@page_title}
       current_path="/nodes"
     >
-      <div class="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p class="text-sm text-base-content/60">
-            {length(@nodes)} серверов
-          </p>
+      <div class="bs-infra-toolbar">
+        <p class="bs-infra-muted text-sm">Всего: {length(@rows)}</p>
+        <div class="flex items-center gap-2">
+          <.button
+            id="open-install-node"
+            type="button"
+            class="bs-button bs-button-primary"
+            phx-click="open_install"
+          >
+            <.icon name="plus" class="size-4" /> Подключить сервер
+          </.button>
+          <.button
+            id="toggle-manual-registration"
+            type="button"
+            class="bs-icon-button bs-button-outline"
+            phx-click="toggle_manual"
+            aria-label="Ручная регистрация"
+            title="Ручная регистрация"
+          >
+            <.icon name="ellipsis" class="size-4" />
+          </.button>
         </div>
-        <button id="open-install-node" type="button" class="btn btn-primary" phx-click="open_install">Подключить сервер</button>
       </div>
 
-      <div
+      <.infrastructure_dialog
         :if={@wizard_step}
         id="install-node-dialog"
-        phx-hook="NodeWizard"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="install-title"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        phx-window-keydown="close_install"
-        phx-key="Escape"
+        title="Подключить сервер"
+        return_focus="open-install-node"
+        close_event="close_install"
       >
-        <section class="w-full max-w-xl rounded-xl bg-base-100 p-6 shadow-xl">
-          <p class="text-sm text-base-content/60">Шаг {@wizard_step} из 4</p>
-          <h2 id="install-title" class="mt-1 text-xl font-semibold">{step_title(@wizard_step)}</h2>
-          <p :if={@wizard_error} role="alert" class="mt-3 text-sm text-error">{@wizard_error}</p>
-          <.form
-            :if={@wizard_step < 4}
-            for={to_form(%{}, as: :node)}
-            id="install-node-step"
-            phx-submit="next_install"
-            class="mt-5 space-y-4"
-          >
-            <div :if={@wizard_step == 1} class="space-y-3">
-              <.input
-                name="node[name]"
-                value={@ssh["name"]}
-                label="Название сервера"
-                required
-              />
-              <p class="text-xs text-base-content/60">
-                Например, «Москва-1». Это название в списках Bastion.
-              </p>
-              <.input
-                name="node[host]"
-                value={@ssh["host"]}
-                label="IP или имя сервера"
-                required
-              />
-              <p class="text-xs text-base-content/60">
-                Например, node1.example.com. Bastion установит Node по SSH.
-              </p>
-              <.input
-                name="node[port]"
-                value={@ssh["port"]}
-                type="number"
-                label="SSH-порт"
-                required
-              />
-            </div>
-            <div :if={@wizard_step == 2} class="space-y-3">
-              <.input
-                name="node[login]"
-                value={@ssh["login"]}
-                label="SSH-пользователь"
-                required
-              />
-              <p class="text-xs text-base-content/60">
-                Нужны права на установку пакетов и запуск systemd-службы.
-              </p>
-              <div class="flex gap-2" role="group" aria-label="Способ входа">
-                <button
-                  type="button"
-                  class={
-                    if(@auth_method == "password",
-                      do: "btn btn-primary btn-sm",
-                      else: "btn btn-ghost btn-sm"
-                    )
-                  }
-                  phx-click="auth_method"
-                  phx-value-method="password"
-                >По паролю</button>
-                <button
-                  type="button"
-                  class={
-                    if(@auth_method == "key",
-                      do: "btn btn-primary btn-sm",
-                      else: "btn btn-ghost btn-sm"
-                    )
-                  }
-                  phx-click="auth_method"
-                  phx-value-method="key"
-                >По SSH-ключу</button>
-              </div>
-              <.input
-                :if={@auth_method == "password"}
-                name="node[password]"
-                value=""
-                type="password"
-                label="SSH-пароль"
-              />
-              <.input
-                :if={@auth_method == "key"}
-                name="node[private_key]"
-                value=""
-                type="textarea"
-                label="Приватный SSH-ключ"
-              />
-            </div>
-            <div :if={@wizard_step == 3} class="space-y-3">
-              <.input
-                name="node[fingerprint]"
-                value={@ssh["fingerprint"]}
-                label="Отпечаток ключа сервера Ed25519"
-                required
-              />
-              <p class="text-sm text-base-content/70">
-                Сверьте отпечаток через доверенную консоль сервера. Если он не совпадёт, подключение остановится.
-              </p>
-              <code class="block rounded bg-base-200 p-2 text-xs">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
-              <p class="text-xs text-base-content/60">Пример формата SHA256:…</p>
-            </div>
-            <div class="flex justify-end gap-2 pt-2">
-              <button type="button" class="btn btn-ghost" phx-click="close_install">Отмена</button>
-              <button :if={@wizard_step > 1} type="button" class="btn" phx-click="previous_install">Назад</button>
-              <button type="submit" class="btn btn-primary">Далее</button>
-            </div>
-          </.form>
-          <div :if={@wizard_step == 4} class="mt-5 space-y-4">
-            <dl class="grid grid-cols-2 gap-2 text-sm">
-              <dt>Сервер</dt><dd>{@ssh["name"]}</dd>
-              <dt>Адрес</dt><dd>{@ssh["host"]}:{@ssh["port"]}</dd>
-              <dt>Пользователь</dt><dd>{@ssh["login"]}</dd>
-              <dt>Способ входа</dt><dd>{if @auth_method == "key", do: "SSH-ключ", else: "Пароль"}</dd>
-              <dt>Отпечаток</dt><dd class="break-all">{@ssh["fingerprint"]}</dd>
-            </dl>
-            <p class="text-sm text-base-content/70">
-              Bastion проверит SSH, установит Node, дождётся регистрации и проверки инфраструктуры.
+        <p class="text-sm bs-infra-muted">Шаг {@wizard_step} из 4</p>
+        <h3 data-dialog-step={@wizard_step} tabindex="-1" class="mt-1 font-semibold">
+          {step_title(@wizard_step)}
+        </h3>
+        <p :if={@wizard_error} role="alert" class="mt-3 text-sm bs-danger">{@wizard_error}</p>
+        <.form
+          :if={@wizard_step < 4}
+          for={to_form(%{}, as: :node)}
+          id="install-node-step"
+          phx-submit="next_install"
+          class="bs-infra-form"
+        >
+          <div :if={@wizard_step == 1} class="space-y-3">
+            <.input
+              name="node[name]"
+              value={@ssh["name"]}
+              label="Название сервера"
+              required
+            />
+            <p class="text-xs bs-infra-muted">
+              Например, «Москва-1». Это название в списках Bastion.
             </p>
-            <div class="flex justify-end gap-2">
-              <button type="button" class="btn btn-ghost" phx-click="close_install">Отмена</button>
-              <button type="button" class="btn" phx-click="previous_install">Назад</button>
-              <button
-                id="install-node"
-                type="button"
-                class="btn btn-primary"
-                phx-click="install"
-                disabled={@submitting?}
-              >Подключить</button>
-            </div>
+            <.input
+              name="node[host]"
+              value={@ssh["host"]}
+              label="IP или имя сервера"
+              required
+            />
+            <p class="text-xs bs-infra-muted">
+              Например, node1.example.com. Bastion установит Node по SSH.
+            </p>
+            <.input
+              name="node[port]"
+              value={@ssh["port"]}
+              type="number"
+              label="SSH-порт"
+              required
+            />
           </div>
-        </section>
-      </div>
+          <div :if={@wizard_step == 2} class="space-y-3">
+            <.input
+              name="node[login]"
+              value={@ssh["login"]}
+              label="SSH-пользователь"
+              required
+            />
+            <p class="text-xs bs-infra-muted">
+              Нужны права на установку пакетов и запуск systemd-службы.
+            </p>
+            <div class="flex flex-wrap gap-2" role="group" aria-label="Способ входа">
+              <button
+                type="button"
+                class={
+                  if(@auth_method == "password",
+                    do: "bs-button bs-button-primary",
+                    else: "bs-button bs-button-outline"
+                  )
+                }
+                aria-pressed={@auth_method == "password"}
+                phx-click="auth_method"
+                phx-value-method="password"
+              >По паролю</button>
+              <button
+                type="button"
+                class={
+                  if(@auth_method == "key",
+                    do: "bs-button bs-button-primary",
+                    else: "bs-button bs-button-outline"
+                  )
+                }
+                aria-pressed={@auth_method == "key"}
+                phx-click="auth_method"
+                phx-value-method="key"
+              >По SSH-ключу</button>
+            </div>
+            <.input
+              :if={@auth_method == "password"}
+              name="node[password]"
+              value=""
+              type="password"
+              label="SSH-пароль"
+            />
+            <.input
+              :if={@auth_method == "key"}
+              name="node[private_key]"
+              value=""
+              type="textarea"
+              label="Приватный SSH-ключ"
+            />
+          </div>
+          <div :if={@wizard_step == 3} class="space-y-3">
+            <.input
+              name="node[fingerprint]"
+              value={@ssh["fingerprint"]}
+              label="Отпечаток ключа сервера Ed25519"
+              required
+            />
+            <p class="text-sm bs-infra-muted">
+              Сверьте отпечаток через доверенную консоль сервера. Если он не совпадёт, подключение остановится.
+            </p>
+            <code class="block bs-infra-callout block text-xs">ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub</code>
+            <p class="text-xs bs-infra-muted">Пример формата SHA256:…</p>
+          </div>
+          <div class="bs-infra-actions">
+            <button type="button" class="bs-button" phx-click="close_install">Отмена</button>
+            <button
+              :if={@wizard_step > 1}
+              type="button"
+              class="bs-button bs-button-outline"
+              phx-click="previous_install"
+            >Назад</button>
+            <button
+              type="submit"
+              class="bs-button bs-button-primary"
+              phx-disable-with="Проверяем…"
+            >Далее</button>
+          </div>
+        </.form>
+        <div :if={@wizard_step == 4} class="bs-infra-form">
+          <dl class="grid grid-cols-2 gap-2 text-sm">
+            <dt>Сервер</dt><dd>{@ssh["name"]}</dd>
+            <dt>Адрес</dt><dd>{@ssh["host"]}:{@ssh["port"]}</dd>
+            <dt>Пользователь</dt><dd>{@ssh["login"]}</dd>
+            <dt>Способ входа</dt><dd>{if @auth_method == "key", do: "SSH-ключ", else: "Пароль"}</dd>
+            <dt>Отпечаток</dt><dd class="break-all">{@ssh["fingerprint"]}</dd>
+          </dl>
+          <p class="text-sm bs-infra-muted">
+            Bastion проверит SSH, установит Node, дождётся регистрации и проверки инфраструктуры.
+          </p>
+          <div class="bs-infra-actions">
+            <button type="button" class="bs-button" phx-click="close_install">Отмена</button>
+            <button type="button" class="bs-button bs-button-outline" phx-click="previous_install">Назад</button>
+            <button
+              id="install-node"
+              type="button"
+              class="bs-button bs-button-primary"
+              phx-click="install"
+              phx-disable-with="Подключаем…"
+              disabled={@submitting?}
+            >Подключить</button>
+          </div>
+        </div>
+      </.infrastructure_dialog>
 
-      <div class="overflow-x-auto rounded-xl border border-base-300 bg-base-100">
-        <table class="table" id="nodes">
+      <div class="bs-infra-card">
+        <table class="bs-infra-table" data-slot="table" id="nodes">
           <thead>
             <tr>
-              <th>Сервер</th><th>Установка</th><th>Связь</th><th>Готовность</th><th>Версия Node</th><th>
-                Последняя связь
-              </th>
+              <th scope="col">Сервер</th>
+              <th scope="col">Связь и готовность</th>
+              <th scope="col">Ресурсы</th>
+              <th scope="col">Установка</th>
             </tr>
           </thead>
           <tbody>
-            <tr :for={node <- @nodes} id={"node-#{node.id}"}>
+            <tr :for={{node, connection, readiness, resources} <- @rows} id={"node-#{node.id}"}>
               <td>
-                <.link navigate={~p"/nodes/#{node.id}"} class="link font-semibold">{node.name}</.link>
+                <.link navigate={~p"/nodes/#{node.id}"} class="bs-link font-semibold">{node.name}</.link>
+                <p :if={node.version} class="bs-infra-muted text-xs">Node {node.version}</p>
               </td>
-              <td>
+              <td data-label="Связь и готовность">
+                <div class="flex flex-wrap gap-1">
+                  <.status_badge
+                    label={connection}
+                    tone={Status.tone(connection)}
+                  />
+                  <.status_badge
+                    label={readiness}
+                    tone={Status.tone(readiness)}
+                  />
+                </div>
+                <.status_badge
+                  :if={node.maintenance}
+                  class="mt-1"
+                  label="Обслуживание"
+                  tone={:warning}
+                />
+                <p class="bs-infra-muted mt-1 text-xs" title="Последняя связь">
+                  {Fleet.time(node.last_seen_at)}
+                </p>
+              </td>
+              <td data-label="Ресурсы">
+                <p :if={resources.fresh} class="tabular-nums text-xs">
+                  CPU {if is_number(resources.cpu), do: "#{round(resources.cpu)}%", else: "—"} ·
+                  RAM {Fleet.capacity(resources.ram)} · Диск {Fleet.capacity(resources.disk)}
+                </p>
+                <p :if={node.sampled_at} class="bs-infra-muted text-xs">
+                  Замер {Fleet.time(node.sampled_at)}
+                </p>
+                <p :for={warning <- resources.warnings} class="text-warning text-xs">{warning}</p>
+              </td>
+              <td data-label="Установка">
                 <.status_badge
                   label={Status.install_label(node)}
                   tone={Status.tone(Status.install_label(node))}
                 />
+                <.link
+                  :if={node.install_status not in ~w(not_started ready)}
+                  navigate={~p"/nodes/#{node.id}"}
+                  class="bs-link block text-xs"
+                >
+                  Открыть результат
+                </.link>
               </td>
-              <td>
-                <.status_badge
-                  label={Status.connection_label(node)}
-                  tone={Status.tone(Status.connection_label(node))}
-                />
-              </td>
-              <td>
-                <.status_badge
-                  label={Status.readiness_label(node)}
-                  tone={Status.tone(Status.readiness_label(node))}
-                />
-              </td>
-              <td>{node.version || "—"}</td>
-              <td>{format_time(node.last_seen_at)}</td>
             </tr>
           </tbody>
         </table>
-        <p :if={@nodes == []} class="p-5 text-base-content/60">Серверы пока не добавлены.</p>
+        <p :if={@rows == []} class="bs-infra-empty">Серверы пока не добавлены.</p>
       </div>
-      <section class="mt-5 rounded-xl border border-base-300 bg-base-100 p-5">
-        <button
-          id="toggle-manual-registration"
-          type="button"
-          class="btn btn-ghost btn-sm"
-          phx-click="toggle_manual"
-        >Дополнительные действия</button>
-        <div :if={@manual_registration?} id="manual-registration" class="mt-4 space-y-3">
-          <h2 class="font-semibold">Создать токен ручной регистрации</h2>
-          <p class="text-sm text-base-content/70">
-            Для ручной установки Delivest Node на стенде. Токен показан один раз. Введите его при запуске Node на сервере.
-          </p>
-          <.form for={%{}} as={:node} phx-submit="create" class="flex flex-wrap gap-2">
-            <.input name="node[name]" value="" label="Название сервера" required />
-            <button class="btn btn-primary self-end">Создать токен</button>
-          </.form>
-          <div :if={@registration_token} class="alert alert-info block break-all" role="status">
-            <strong>Токен регистрации для {@created_node.name}</strong>
-            <code class="mt-2 block select-all">{@registration_token}</code>
+
+      <.infrastructure_dialog
+        :if={@manual_registration?}
+        id="manual-registration"
+        title="Ручная регистрация"
+        description="Создайте токен и введите его при первом запуске Delivest Node. Токен показан один раз."
+        return_focus="toggle-manual-registration"
+        close_event="close_manual"
+      >
+        <.form for={%{}} as={:node} id="manual-node-form" phx-submit="create" class="bs-infra-form">
+          <.input name="node[name]" value="" label="Название сервера" required />
+          <div class="bs-infra-actions">
+            <button class="bs-button bs-button-primary" phx-disable-with="Создаём…">Создать токен</button>
           </div>
+        </.form>
+        <.infrastructure_feedback feedback={@manual_error} />
+        <div :if={@registration_token} class="bs-infra-callout" role="status">
+          <strong>Токен регистрации для {@created_node.name}</strong>
+          <code class="mt-2 block select-all break-all">{@registration_token}</code>
         </div>
-      </section>
+      </.infrastructure_dialog>
     </Layouts.app>
     """
   end
@@ -414,7 +490,4 @@ defmodule BastionWeb.NodeLive.Index do
   defp step_title(2), do: "Как войти на сервер?"
   defp step_title(3), do: "Как проверить, что это ваш сервер?"
   defp step_title(4), do: "Подключить сервер?"
-
-  defp format_time(nil), do: "Нет данных"
-  defp format_time(at), do: Calendar.strftime(at, "%d.%m.%Y %H:%M UTC")
 end
