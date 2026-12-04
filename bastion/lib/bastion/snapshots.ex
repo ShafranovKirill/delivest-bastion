@@ -1,7 +1,7 @@
 defmodule Bastion.Snapshots do
   import Ecto.Query, warn: false
 
-  alias Bastion.{Alerts, Instances, Repo, Storage}
+  alias Bastion.{Alerts, BackupSpace, Instances, Repo, Storage}
   alias Bastion.Instances.{Command, Instance}
   alias Bastion.Snapshots.{Snapshot, Verifier}
 
@@ -36,11 +36,20 @@ defmodule Bastion.Snapshots do
 
   def start(%Instance{} = instance, requested_by \\ nil) do
     cond do
-      not Storage.configured?() -> {:error, :storage_unavailable}
-      not supported?(instance) -> {:error, :unsupported}
-      not instance.online -> {:error, :offline}
-      Instances.busy?(instance.id) -> {:error, :busy}
-      true -> create_and_send(instance, requested_by)
+      not Storage.configured?() ->
+        {:error, :storage_unavailable}
+
+      not supported?(instance) ->
+        {:error, :unsupported}
+
+      not instance.online ->
+        {:error, :offline}
+
+      Instances.busy?(instance.id) ->
+        {:error, :busy}
+
+      true ->
+        with :ok <- BackupSpace.check(requested_by), do: create_and_send(instance, requested_by)
     end
   end
 
@@ -215,7 +224,8 @@ defmodule Bastion.Snapshots do
     fail_stale()
     Bastion.ManagedSnapshots.fail_stale()
 
-    for instance <- Instances.list_instances(), supported?(instance) do
+    for %Instance{transport: "agent"} = instance <- Instances.list_instances(),
+        supported?(instance) do
       Oban.insert(Bastion.Snapshots.Worker.new(%{instance_id: instance.id}))
     end
 

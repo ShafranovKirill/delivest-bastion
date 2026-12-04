@@ -596,7 +596,7 @@ defmodule BastionWeb.InstanceLive.Show do
     socket =
       case Backups.start(socket.assigns.instance, socket.assigns.current_admin) do
         {:ok, _backup} -> put_flash(socket, :info, "Агент делает бэкап")
-        {:error, reason} -> put_flash(socket, :error, "Бэкап не начат: #{reason}")
+        {:error, reason} -> put_flash(socket, :error, "Бэкап не начат: #{snapshot_error(reason)}")
       end
 
     {:noreply, load_backups(socket)}
@@ -618,8 +618,11 @@ defmodule BastionWeb.InstanceLive.Show do
   def handle_event("managed_snapshot", _, socket) do
     socket =
       case ManagedSnapshots.start(socket.assigns.instance, socket.assigns.current_admin) do
-        {:ok, _} -> put_flash(socket, :info, "Нода создаёт полную копию")
-        {:error, reason} -> put_flash(socket, :error, "Копия не начата: #{inspect(reason)}")
+        {:ok, _} ->
+          put_flash(socket, :info, "Нода создаёт полную копию")
+
+        {:error, reason} ->
+          put_flash(socket, :error, "Копия не начата: #{snapshot_error(reason)}")
       end
 
     {:noreply, load_backups(socket)}
@@ -630,7 +633,7 @@ defmodule BastionWeb.InstanceLive.Show do
       case ManagedSnapshots.start_database(socket.assigns.instance, socket.assigns.current_admin) do
         {:ok, _} -> put_flash(socket, :info, "Нода создаёт дамп PostgreSQL")
         {:error, :not_running} -> put_flash(socket, :error, "Сначала запустите франшизу")
-        {:error, reason} -> put_flash(socket, :error, "Дамп не начат: #{inspect(reason)}")
+        {:error, reason} -> put_flash(socket, :error, "Дамп не начат: #{snapshot_error(reason)}")
       end
 
     {:noreply, load_backups(socket)}
@@ -942,6 +945,13 @@ defmodule BastionWeb.InstanceLive.Show do
   defp snapshot_error(:offline), do: "агент не на связи"
   defp snapshot_error(:unsupported), do: "агент не поддерживает полный слепок"
   defp snapshot_error(:storage_unavailable), do: "хранилище не настроено"
+  defp snapshot_error(:offsite_storage_unavailable), do: "удалённое S3 не настроено"
+  defp snapshot_error(:encryption_key_unavailable), do: "не настроен ключ шифрования"
+
+  defp snapshot_error(reason) when reason in [:backup_disk_low, :backup_disk_unknown],
+    do: Bastion.BackupSpace.error_message(reason)
+
+  defp snapshot_error(reason) when is_binary(reason), do: reason
   defp snapshot_error(reason), do: inspect(reason)
   defp snapshot_stale?(nil), do: false
 

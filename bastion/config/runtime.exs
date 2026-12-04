@@ -99,6 +99,15 @@ if config_env() != :test do
     access_key: System.get_env("S3_ACCESS_KEY"),
     secret_key: System.get_env("S3_SECRET_KEY")
 
+  managed_storage =
+    case System.get_env("MANAGED_BACKUP_STORAGE", "primary") do
+      "primary" -> :primary
+      "offsite" -> :offsite
+      other -> raise "unsupported MANAGED_BACKUP_STORAGE: #{inspect(other)}"
+    end
+
+  config :bastion, :managed_backup_storage, managed_storage
+
   if System.get_env("OFFSITE_S3_URL") not in [nil, ""] do
     config :bastion, :offsite_storage,
       url: System.get_env("OFFSITE_S3_URL"),

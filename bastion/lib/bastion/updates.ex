@@ -47,6 +47,9 @@ defmodule Bastion.Updates do
 
       :skip ->
         Instances.send_command(instance, "update", %{"release" => manifest}, requested_by)
+
+      {:error, _reason} = error ->
+        error
     end
   end
 end

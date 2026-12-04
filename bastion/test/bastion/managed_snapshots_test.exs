@@ -6,6 +6,8 @@ defmodule Bastion.ManagedSnapshotsTest do
   alias Bastion.Snapshots.Snapshot
 
   setup do
+    previous_primary_storage = Application.fetch_env!(:bastion, :storage)
+
     Application.put_env(:bastion, :offsite_storage,
       url: "https://offsite.test",
       bucket: "offsite",
@@ -13,10 +15,22 @@ defmodule Bastion.ManagedSnapshotsTest do
       secret_key: "secret"
     )
 
+    Application.put_env(:bastion, :storage,
+      url: "http://primary.test",
+      bucket: "backups",
+      access_key: "key",
+      secret_key: "secret"
+    )
+
+    Application.put_env(:bastion, :managed_backup_storage, :offsite)
+    Application.put_env(:bastion, :backup_free_space_probe, fn -> {:ok, 8 * 1024 ** 3} end)
     System.put_env("MANAGED_BACKUP_ENCRYPTION_KEY", String.duplicate("x", 40))
 
     on_exit(fn ->
       Application.delete_env(:bastion, :offsite_storage)
+      Application.put_env(:bastion, :storage, previous_primary_storage)
+      Application.delete_env(:bastion, :managed_backup_storage)
+      Application.delete_env(:bastion, :backup_free_space_probe)
       System.delete_env("MANAGED_BACKUP_ENCRYPTION_KEY")
     end)
 
@@ -24,24 +38,10 @@ defmodule Bastion.ManagedSnapshotsTest do
   end
 
   test "managed snapshot keeps upload credentials out of the operation and refreshes them for replay" do
-    {:ok, node, token} = Nodes.create_node("pilot")
-    {:ok, _, _} = Nodes.register(token, 1)
-
-    :ok =
-      Nodes.record_heartbeat(node.id, %{
-        "sample_id" => Ecto.UUID.generate(),
-        "sampled_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
-        "version" => "0.2.0",
-        "metrics" => %{},
-        "instances" => [],
-        "infrastructure" => %{"ready" => true}
-      })
-
-    id = Ecto.UUID.generate()
-    {:ok, _} = Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot", 18080)
-    instance = Bastion.Instances.get_instance(id)
+    instance = managed_instance()
 
     assert {:ok, snapshot} = ManagedSnapshots.start(instance, "owner")
+    assert snapshot.storage_target == :offsite
     operation = Repo.get!(Nodes.Operation, snapshot.node_operation_id)
     assert operation.args == %{"backup_id" => snapshot.id}
     assert {:error, :busy} = ManagedSnapshots.start(instance, "owner")
@@ -65,11 +65,64 @@ defmodule Bastion.ManagedSnapshotsTest do
     assert {:ok, _} = ManagedSnapshots.authorize_upload(snapshot.id, replay.args["token"])
   end
 
-  test "offsite storage is mandatory for managed copies" do
+  test "remote storage requires configuration when explicitly selected" do
     Application.delete_env(:bastion, :offsite_storage)
 
     assert {:error, :offsite_storage_unavailable} =
              ManagedSnapshots.start(%Bastion.Instances.Instance{transport: "node"})
+  end
+
+  test "local storage is the default and its target stays with the copy after configuration changes" do
+    Application.delete_env(:bastion, :managed_backup_storage)
+    instance = managed_instance()
+    assert {:ok, snapshot} = ManagedSnapshots.start(instance, "owner")
+    assert snapshot.storage_target == :primary
+
+    test_pid = self()
+    path = "/backups/" <> snapshot.key
+
+    Req.Test.stub(Bastion.Http, fn
+      %{method: "PUT", request_path: "/backups"} = conn ->
+        Plug.Conn.send_resp(conn, 200, "")
+
+      %{method: "PUT", request_path: ^path} = conn ->
+        {:ok, ciphertext, conn} = Plug.Conn.read_body(conn, length: 100_000)
+        send(test_pid, {:local_copy, ciphertext})
+        Plug.Conn.send_resp(conn, 200, "")
+    end)
+
+    Application.put_env(:bastion, :managed_backup_storage, :offsite)
+    directory = Path.join(System.tmp_dir!(), "bastion-managed-test-#{snapshot.id}")
+
+    try do
+      original = archive(directory, instance.id, "local")
+      assert {:ok, saved} = ManagedSnapshots.store(snapshot, original)
+      assert_receive {:local_copy, ciphertext}
+
+      Req.Test.stub(Bastion.Http, fn %{method: "GET", request_path: ^path} = conn ->
+        Plug.Conn.send_resp(conn, 200, ciphertext)
+      end)
+
+      restored = Path.join(directory, "restored.tar.gz")
+      assert :ok = ManagedSnapshots.fetch(saved, restored)
+      assert File.read!(original) == File.read!(restored)
+    after
+      File.rm_rf!(directory)
+    end
+  end
+
+  test "a managed snapshot starts at the 2 GiB floor and creates nothing below it" do
+    instance = managed_instance()
+    threshold = 2 * 1024 ** 3
+
+    Application.put_env(:bastion, :backup_free_space_probe, fn -> {:ok, threshold - 1} end)
+    assert {:error, :backup_disk_low} = ManagedSnapshots.start(instance, "owner")
+    assert :ok = ManagedSnapshots.Worker.perform(%Oban.Job{args: %{"instance_id" => instance.id}})
+    assert ManagedSnapshots.current(instance.id) == nil
+    assert Nodes.operations_for(instance.id) == []
+
+    Application.put_env(:bastion, :backup_free_space_probe, fn -> {:ok, threshold} end)
+    assert {:ok, %Snapshot{}} = ManagedSnapshots.start(instance, "owner")
   end
 
   test "online PostgreSQL dump has its own operation and cannot be certified as a full copy" do
@@ -167,10 +220,12 @@ defmodule Bastion.ManagedSnapshotsTest do
     assert ManagedSnapshots.latest(instance.id, "postgres").id == snapshot.id
   end
 
-  test "upload is idempotent for the same archive and rejects changed contents" do
+  test "historical copies use remote storage and accept only identical replay uploads" do
+    Application.delete_env(:bastion, :managed_backup_storage)
     test_pid = self()
 
-    Req.Test.stub(Bastion.Http, fn conn ->
+    Req.Test.stub(Bastion.Http, fn %{method: "PUT", request_path: "/offsite/managed/test.enc"} =
+                                     conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn, length: 100_000)
       send(test_pid, {:stored, body})
       Plug.Conn.send_resp(conn, 200, "")
@@ -208,6 +263,15 @@ defmodule Bastion.ManagedSnapshotsTest do
       changed = archive(directory, instance_id, "second")
       assert {:error, :backup_digest_conflict} = ManagedSnapshots.store(saved, changed)
       refute_receive {:stored, _}
+
+      Req.Test.stub(Bastion.Http, fn %{method: "GET", request_path: "/offsite/managed/test.enc"} =
+                                       conn ->
+        Plug.Conn.send_resp(conn, 200, ciphertext)
+      end)
+
+      restored = Path.join(directory, "restored.tar.gz")
+      assert :ok = ManagedSnapshots.fetch(saved, restored)
+      assert File.read!(first) == File.read!(restored)
     after
       File.rm_rf!(directory)
     end
@@ -306,6 +370,7 @@ defmodule Bastion.ManagedSnapshotsTest do
       |> Repo.update!()
 
     current = stored_full(instance_id, "current", DateTime.utc_now())
+    Application.delete_env(:bastion, :managed_backup_storage)
     assert Repo.get!(Snapshot, previous.id).status == "ok"
     refute_receive {:storage, "DELETE", _}
 
@@ -319,7 +384,7 @@ defmodule Bastion.ManagedSnapshotsTest do
     assert checked.restore_evidence == "isolated drill #42"
     assert checked.restore_checked_at
     assert Repo.get!(Snapshot, previous.id).status == "obsolete"
-    assert_receive {:storage, "DELETE", _}
+    assert_receive {:storage, "DELETE", "/offsite/managed/previous.enc"}
     assert Repo.get!(Snapshot, current.id).status == "ok"
     assert Repo.get!(Snapshot, historical_dump.id).status == "ok"
     assert ManagedSnapshots.last_restore_checked(instance_id).id == current.id
@@ -437,6 +502,25 @@ defmodule Bastion.ManagedSnapshotsTest do
       inserted_at: at
     }
     |> Repo.insert!()
+  end
+
+  defp managed_instance do
+    {:ok, node, token} = Nodes.create_node("pilot")
+    {:ok, _, _} = Nodes.register(token, 1)
+
+    :ok =
+      Nodes.record_heartbeat(node.id, %{
+        "sample_id" => Ecto.UUID.generate(),
+        "sampled_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+        "version" => "0.2.0",
+        "metrics" => %{},
+        "instances" => [],
+        "infrastructure" => %{"ready" => true}
+      })
+
+    id = Ecto.UUID.generate()
+    {:ok, _} = Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot", 18080)
+    Bastion.Instances.get_instance(id)
   end
 
   defp ready_node do

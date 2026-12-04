@@ -1,7 +1,7 @@
 defmodule Bastion.Backups do
   import Ecto.Query, warn: false
 
-  alias Bastion.{Alerts, Instances, Repo, Storage}
+  alias Bastion.{Alerts, BackupSpace, Instances, Repo, Storage}
   alias Bastion.Backups.{Backup, CheckWorker, Verifier}
   alias Bastion.Instances.{Command, Instance}
 
@@ -36,45 +36,58 @@ defmodule Bastion.Backups do
         |> fail("агент не умеет делать бэкапы, обновите экземпляр")
 
       true ->
-        backup = insert(instance, requested_by)
+        with :ok <- check_space(requested_by), do: start_backup(instance, requested_by)
+    end
+  end
 
-        args = %{
-          "backup_id" => backup.id,
-          "upload_url" => url("/agent/backups/#{backup.id}"),
-          "token" => sign(:upload, backup)
-        }
+  defp check_space(requested_by) do
+    case BackupSpace.check(requested_by) do
+      :ok -> :ok
+      {:error, reason} -> {:error, BackupSpace.error_message(reason)}
+    end
+  end
 
-        case Instances.send_command(instance, "backup", args, requested_by) do
-          {:ok, command} ->
-            backup
-            |> Ecto.Changeset.change(command_id: command.id)
-            |> Repo.update()
-            |> broadcast()
+  defp start_backup(instance, requested_by) do
+    backup = insert(instance, requested_by)
 
-          {:error, :offline} ->
-            fail(backup, "агент не на связи")
+    args = %{
+      "backup_id" => backup.id,
+      "upload_url" => url("/agent/backups/#{backup.id}"),
+      "token" => sign(:upload, backup)
+    }
 
-          {:error, reason} ->
-            fail(backup, inspect(reason))
-        end
+    case Instances.send_command(instance, "backup", args, requested_by) do
+      {:ok, command} ->
+        backup
+        |> Ecto.Changeset.change(command_id: command.id)
+        |> Repo.update()
+        |> broadcast()
+
+      {:error, :offline} ->
+        fail(backup, "агент не на связи")
+
+      {:error, reason} ->
+        fail(backup, inspect(reason))
     end
   end
 
   # A backup that the agent uploads as the first step of an update.
   def prepare_for_update(%Instance{} = instance, requested_by) do
     if Storage.configured?() and supported?(instance) do
-      backup =
-        insert(
-          instance,
-          Enum.join(Enum.reject([requested_by, "перед обновлением"], &is_nil/1), " · ")
-        )
+      with :ok <- check_space(requested_by) do
+        backup =
+          insert(
+            instance,
+            Enum.join(Enum.reject([requested_by, "перед обновлением"], &is_nil/1), " · ")
+          )
 
-      {:ok, backup,
-       %{
-         "backup_id" => backup.id,
-         "upload_url" => url("/agent/backups/#{backup.id}"),
-         "token" => sign(:upload, backup)
-       }}
+        {:ok, backup,
+         %{
+           "backup_id" => backup.id,
+           "upload_url" => url("/agent/backups/#{backup.id}"),
+           "token" => sign(:upload, backup)
+         }}
+      end
     else
       :skip
     end

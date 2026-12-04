@@ -3,7 +3,7 @@ defmodule Bastion.ManagedSnapshots do
 
   import Ecto.Query
 
-  alias Bastion.{Alerts, Nodes, Repo, Snapshots, Storage}
+  alias Bastion.{Alerts, BackupSpace, Nodes, Repo, Snapshots, Storage}
   alias Bastion.Instances.Instance
   alias Bastion.Nodes.Operation
   alias Bastion.Snapshots.Snapshot
@@ -19,21 +19,28 @@ defmodule Bastion.ManagedSnapshots do
     do: request(instance, requested_by, "postgres")
 
   defp request(%Instance{transport: "node"} = instance, requested_by, kind) do
-    cond do
-      not Storage.configured?(:offsite) ->
-        {:error, :offsite_storage_unavailable}
+    target = Application.get_env(:bastion, :managed_backup_storage, :primary)
 
-      not encryption_configured?() ->
-        {:error, :encryption_key_unavailable}
-
-      true ->
-        with :ok <- placement_ready(instance.id, kind) do
-          queue(instance, requested_by, kind)
-        end
+    with :ok <- BackupSpace.check(requested_by),
+         :ok <- storage_ready(target),
+         true <- encryption_configured?() || {:error, :encryption_key_unavailable},
+         :ok <- placement_ready(instance.id, kind) do
+      queue(instance, requested_by, kind, target)
     end
   end
 
   defp request(_, _, _), do: {:error, :not_managed}
+
+  defp storage_ready(target) do
+    cond do
+      Storage.configured?(target) -> :ok
+      target == :offsite -> {:error, :offsite_storage_unavailable}
+      true -> {:error, :storage_unavailable}
+    end
+  end
+
+  # Before storage was recorded, every managed copy was stored offsite.
+  defp storage_target(%Snapshot{storage_target: target}), do: target || :offsite
 
   defp placement_ready(nil, _kind), do: {:error, :placement_not_found}
 
@@ -51,7 +58,7 @@ defmodule Bastion.ManagedSnapshots do
     end
   end
 
-  defp queue(instance, requested_by, kind) do
+  defp queue(instance, requested_by, kind, target) do
     id = Ecto.UUID.generate()
     stamp = Calendar.strftime(DateTime.utc_now(), "%Y-%m-%d-%H%M")
 
@@ -63,6 +70,7 @@ defmodule Bastion.ManagedSnapshots do
       instance_id: instance.id,
       instance_name: instance.name,
       kind: kind,
+      storage_target: target,
       key: "managed-snapshots/#{instance.id}/#{stamp}-#{id}.#{extension}",
       requested_by: requested_by
     }
@@ -159,7 +167,7 @@ defmodule Bastion.ManagedSnapshots do
             Repo.rollback(:backup_digest_conflict)
 
           %Snapshot{status: "pending"} ->
-            case encrypt_and_store(current.key, path) do
+            case encrypt_and_store(current, path) do
               :ok ->
                 {:ok, saved} = publish(current, manifest, checksum, size)
                 saved
@@ -188,7 +196,7 @@ defmodule Bastion.ManagedSnapshots do
 
     try do
       with true <- encryption_configured?(),
-           :ok <- Storage.download(snapshot.key, encrypted, :offsite),
+           :ok <- Storage.download(snapshot.key, encrypted, storage_target(snapshot)),
            :ok <- decrypt(encrypted, path),
            {:ok, %{sha256: checksum}} <- Snapshots.Archive.digest(path),
            true <- checksum == snapshot.checksum do
@@ -228,7 +236,7 @@ defmodule Bastion.ManagedSnapshots do
     end
   end
 
-  defp encrypt_and_store(key, path) do
+  defp encrypt_and_store(snapshot, path) do
     encrypted = path <> ".enc"
     secret = System.get_env("MANAGED_BACKUP_ENCRYPTION_KEY")
 
@@ -252,7 +260,7 @@ defmodule Bastion.ManagedSnapshots do
              env: [{"DELIVEST_BACKUP_PASSPHRASE", secret}],
              stderr_to_stdout: true
            ) do
-        {_, 0} -> Storage.put_file(key, encrypted, :offsite)
+        {_, 0} -> Storage.put_file(snapshot.key, encrypted, storage_target(snapshot))
         _ -> {:error, :backup_encryption_failed}
       end
     after
@@ -470,7 +478,7 @@ defmodule Bastion.ManagedSnapshots do
                 )
         )
 
-      if not active_use and Storage.delete(old.key, :offsite) == :ok do
+      if not active_use and Storage.delete(old.key, storage_target(old)) == :ok do
         old |> Ecto.Changeset.change(status: "obsolete") |> Repo.update!()
         failures
       else

@@ -21,6 +21,7 @@ defmodule Bastion.ManagedSnapshots.Worker do
         case Bastion.ManagedSnapshots.start(instance, "расписание") do
           {:ok, _} -> :ok
           {:error, :placement_not_found} -> :ok
+          {:error, reason} when reason in [:backup_disk_low, :backup_disk_unknown] -> :ok
           {:error, reason} when reason in [:busy, :offline] -> {:snooze, 300}
           {:error, reason} -> {:error, reason}
         end
