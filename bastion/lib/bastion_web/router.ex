@@ -58,6 +58,11 @@ defmodule BastionWeb.Router do
     post "/register", NodeRegistrationController, :create
   end
 
+  scope "/command", BastionWeb do
+    pipe_through [:session_json, :admin]
+    get "/search", CommandController, :search
+  end
+
   scope "/push", BastionWeb do
     pipe_through [:session_json, :admin]
 

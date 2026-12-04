@@ -89,22 +89,30 @@ defmodule Bastion.TelegramTest do
     refute body["reply_markup"]
   end
 
-  test "the start lists sites with problems first and folds the working ones" do
-    healthy(%{"name" => "Alpha"})
-    broken = instance_fixture(%{info: %{"name" => "Pizza <North>"}})
-    {:ok, _} = Instances.record_heartbeat(broken.id, %{healthy_status() | "checks" => %{}})
-
-    broken
-    |> Ecto.Changeset.change(last_seen_at: ~U[2020-01-01 00:00:00Z])
-    |> Repo.update!()
-
-    healthy(%{"name" => "Beta"})
+  test "the start shows only franchises, one per row" do
+    alpha = healthy(%{"name" => "Alpha"})
+    pizza = instance_fixture(%{info: %{"name" => "Pizza <North>"}})
 
     Bot.handle_update(message("/start"))
-    assert_received {:telegram, "sendMessage", %{"text" => text} = list}
-    assert text =~ "⚫ <b>Pizza &lt;North&gt;</b> — агент не на связи"
-    assert text =~ "🟢 Остальные работают: 2"
-    assert [{"⚫ Pizza <North>", "i:" <> _}, {"🟢 Alpha", _}, {"🟢 Beta", _} | _] = buttons(list)
+    assert_received {:telegram, "sendMessage", %{"text" => "<b>Все франшизы</b>"} = list}
+
+    assert [
+             [%{"text" => "Alpha", "callback_data" => "i:" <> alpha.id}],
+             [%{"text" => "Pizza <North>", "callback_data" => "i:" <> pizza.id}]
+           ] == list["reply_markup"]["inline_keyboard"]
+  end
+
+  test "all franchises remain reachable when the list spans multiple pages" do
+    for number <- 10..50 do
+      instance_fixture(%{info: %{"name" => "Franchise #{number}"}})
+    end
+
+    press("l:1")
+
+    assert_received {:telegram, "editMessageText",
+                     %{"text" => "<b>Все франшизы</b> · 2/2"} = list}
+
+    assert [{"Franchise 50", "i:" <> _}, {"Назад", "l:0"}] = buttons(list)
   end
 
   test "a text finds the site and its card links the site and the admin" do
@@ -113,10 +121,11 @@ defmodule Bastion.TelegramTest do
 
     Bot.handle_update(message("piz"))
     assert_received {:telegram, "sendMessage", %{"text" => text} = card}
-    assert text =~ "🟢 <b>Pizza</b> — работает"
+    assert text =~ "<b>Pizza</b>\n\n<b>Состояние</b> · Работает"
     assert text =~ "диск 40% · бэкапов нет · аптайм 30 дн 100%"
-    assert {"🌐 Сайт", "https://site.example.com"} in buttons(card)
-    assert {"🛠 Админка", "https://api.example.com/staff/dashboard"} in buttons(card)
+    assert {"Сайт", "https://site.example.com/"} in buttons(card)
+    assert {"Админка", "https://api.example.com/staff"} in buttons(card)
+    assert {"Все франшизы", "l"} in buttons(card)
 
     Bot.handle_update(message("nothing"))
     assert_received {:telegram, "sendMessage", %{"text" => "Не нашёл «nothing»." <> _}}
@@ -126,7 +135,8 @@ defmodule Bastion.TelegramTest do
     {:ok, node, token} = Nodes.create_node("Pilot")
     {:ok, _, _} = Nodes.register(token, 1)
     id = Ecto.UUID.generate()
-    {:ok, _} = Nodes.prepare_instance(node.id, id, "Managed Pizza", %{}, "managed-pizza", 18080)
+    hosts = %{"site" => "pizza.example.com", "admin" => "admin.pizza.example.com"}
+    {:ok, _} = Nodes.prepare_instance(node.id, id, "Managed Pizza", hosts, "managed-pizza", 18080)
     instance = Instances.get_instance(id)
 
     {:ok, _} =
@@ -167,10 +177,17 @@ defmodule Bastion.TelegramTest do
 
     press("i:" <> id)
     assert_receive {:telegram, "editMessageText", card}
-    assert card["text"] =~ "Витрина · Работает"
-    assert card["text"] =~ "Нет связи с нодой"
+    assert card["text"] =~ "<b>Витрина</b> · Работает"
+    assert card["text"] =~ "<b>Сервер</b> · Нет связи"
     assert {"Обновить Delivest", "ma:" <> id} in buttons(card)
-    assert {"Обновить данные", "i:" <> id} in buttons(card)
+
+    assert buttons(card) == [
+             {"Обновить Delivest", "ma:" <> id},
+             {"Открыть в Бастионе", BastionWeb.Endpoint.url() <> "/instances/" <> id},
+             {"Админка", "https://admin.pizza.example.com/staff"},
+             {"Сайт", "https://pizza.example.com/"},
+             {"Все франшизы", "l"}
+           ]
 
     press("ma:" <> id)
     assert_receive {:telegram, "editMessageText", confirm}
@@ -196,7 +213,8 @@ defmodule Bastion.TelegramTest do
 
     Bot.node_operation_updated(failed)
     assert_receive {:telegram, "editMessageText", failed_card}
-    assert failed_card["text"] =~ "release check failed"
+    assert failed_card["text"] =~ "Обновление Delivest · Ошибка"
+    refute failed_card["text"] =~ "release check failed"
 
     press("ma:" <> id)
     assert_receive {:telegram, "editMessageText", retry}
@@ -212,10 +230,11 @@ defmodule Bastion.TelegramTest do
                "result" => %{"release_version" => "1.3.0"}
              })
 
-    Bot.node_operation_updated(successful)
+    Bot.node_operation_updated(%{successful | progress: %{"stage" => "executing"}})
     assert_receive {:telegram, "editMessageText", final_card}
     assert final_card["text"] =~ "Обновление Delivest · Успешно"
-    assert final_card["text"] =~ "Установлен 1.3.0"
+    assert final_card["text"] =~ "Установлена актуальная версия 1.3.0"
+    refute final_card["text"] =~ "executing"
     assert Nodes.placement_for(id).observed_release == "1.3.0"
   end
 
@@ -226,8 +245,8 @@ defmodule Bastion.TelegramTest do
     {list, _buttons} = Screens.instances([maintained])
     {card, _buttons} = Screens.instance(maintained)
 
-    assert list =~ "🛠 <b>Pizza</b> — обслуживание"
-    assert card =~ "🛠 <b>Pizza</b> — обслуживание"
+    assert list == "<b>Все франшизы</b>"
+    assert card =~ "<b>Состояние</b> · Обслуживание"
 
     assert Alerts.message(maintained, %{level: :maintenance, problems: []}) ==
              "🛠 Pizza: обслуживание"
@@ -247,7 +266,8 @@ defmodule Bastion.TelegramTest do
 
     press("i:" <> instance.id)
     assert_received {:telegram, "editMessageText", card}
-    refute Enum.any?(buttons(card), fn {text, _} -> text in ["🌐 Сайт", "🛠 Админка"] end)
+    refute Enum.any?(buttons(card), fn {text, _} -> text == "Сайт" end)
+    assert {"Админка", "https://api.example.com/staff"} in buttons(card)
   end
 
   test "a screen telegram rejects tells why instead of doing nothing" do
@@ -300,7 +320,7 @@ defmodule Bastion.TelegramTest do
 
     press("e:" <> instance.id)
     assert_received {:telegram, "editMessageText", more}
-    assert {"♻️ Перезапустить", "a:restart:" <> instance.id} in buttons(more)
+    assert {"Перезапустить", "a:restart:" <> instance.id} in buttons(more)
 
     press("a:restart:" <> instance.id)
     assert_received {:telegram, "editMessageText", %{"text" => "Перезапустить <b>Pizza</b>?"}}
@@ -309,7 +329,7 @@ defmodule Bastion.TelegramTest do
     press("y:restart:" <> instance.id)
     assert_receive {:agent_got, "restart", %{}}
     assert_received {:telegram, "editMessageText", %{"message_id" => 7, "text" => text}}
-    assert text =~ "⏳ Перезапуск…"
+    assert text =~ "Перезапуск…"
 
     [command] = Instances.list_commands(instance.id)
     assert command.requested_by == "telegram:@kirill"
@@ -317,26 +337,33 @@ defmodule Bastion.TelegramTest do
 
     Bot.command_updated(command)
     assert_received {:telegram, "editMessageText", %{"message_id" => 7, "text" => text}}
-    assert text =~ "✅ Перезапуск — готово"
-    refute text =~ "⏳"
+    assert text =~ "Перезапуск — готово"
+    refute text =~ "Перезапуск…"
     refute_received {:telegram, "sendMessage", _}
   end
 
-  test "logs from the card come as a file in reply to it" do
+  test "old log buttons cannot request logs or deliver them to Telegram" do
     instance = healthy(%{"name" => "Pizza"})
     bring_online(instance)
 
-    press("a:logs:" <> instance.id)
-    assert_receive {:agent_got, "logs", %{"tail" => "300"}}
+    for callback <- ["logs:" <> instance.id, "a:logs:" <> instance.id, "y:logs:" <> instance.id] do
+      press(callback)
+      assert_received {:telegram, "answerCallbackQuery", _}
+    end
 
-    [command] = Instances.list_commands(instance.id)
-    {:ok, command} = Instances.command_finished(instance.id, command.id, true, "a < b")
+    assert Instances.list_commands(instance.id) == []
+    refute_received {:agent_got, _, _}
 
-    Bot.command_updated(command)
-    assert_received {:telegram, "sendDocument", {:multipart, body}}
-    assert body =~ "a < b"
-    assert body =~ ~s(filename="pizza-logs-)
-    assert body =~ ~s("message_id":7)
+    assert :skipped =
+             Bot.command_updated(%Instances.Command{
+               id: Ecto.UUID.generate(),
+               instance_id: instance.id,
+               action: "logs",
+               status: "ok",
+               requested_by: "telegram:@kirill"
+             })
+
+    refute_received {:telegram, "sendDocument", _}
   end
 
   test "commands from the web are reported, the requester only in a group" do
@@ -353,7 +380,7 @@ defmodule Bastion.TelegramTest do
 
     Bot.command_updated(update)
     assert_received {:telegram, "sendMessage", %{"text" => text} = sent}
-    assert text == "❌ <b>Pizza: Обновление</b> — ошибка\n<pre>pull denied</pre>"
+    assert text == "<b>Pizza: Обновление</b> — ошибка\n<pre>pull denied</pre>"
     assert [{"Открыть", "o:" <> _}] = buttons(sent)
 
     Application.put_env(:bastion, :telegram_chat_id, "-100")
@@ -412,11 +439,11 @@ defmodule Bastion.TelegramTest do
 
     press("i:" <> instance.id)
     assert_received {:telegram, "editMessageText", %{"text" => text}}
-    assert text =~ "🔕 Без уведомлений до"
+    assert text =~ "Без уведомлений до"
 
     press("e:" <> instance.id)
     assert_received {:telegram, "editMessageText", more}
-    assert {"🔔 Включить уведомления", "cm:" <> instance.id} in buttons(more)
+    assert {"Включить уведомления", "cm:" <> instance.id} in buttons(more)
   end
 
   test "a failed CRM order can be hidden from its alert" do
@@ -525,6 +552,6 @@ defmodule Bastion.TelegramTest do
     on_exit(fn -> Process.exit(poll_pid, :kill) end)
     assert %{success: 1} = Oban.drain_queue(queue: :telegram)
     assert_received {:telegram, "sendMessage", %{"chat_id" => @chat, "text" => text}}
-    assert text =~ "Пока ни один агент"
+    assert text == "<b>Все франшизы</b>\nФраншиз пока нет."
   end
 end

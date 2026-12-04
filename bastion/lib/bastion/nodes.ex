@@ -108,14 +108,31 @@ defmodule Bastion.Nodes do
     |> Map.new(&{&1.instance_id, &1})
   end
 
-  def list_operations(limit \\ 100),
-    do:
-      Repo.all(
-        from o in Operation,
-          preload: [:node, :instance],
-          order_by: [desc: o.inserted_at],
-          limit: ^limit
-      )
+  def list_operations(limit \\ 100), do: limit |> recent_operations() |> Repo.all()
+
+  def list_operation_summaries do
+    Repo.all(
+      from o in recent_operations(100),
+        select:
+          struct(o, [:id, :inserted_at, :action, :status, :node_id, :instance_id, :requested_by])
+    )
+  end
+
+  defp recent_operations(limit) do
+    from o in Operation,
+      preload: [:node, :instance],
+      order_by: [desc: o.inserted_at, desc: o.id],
+      limit: ^limit
+  end
+
+  def find_operation(id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Operation{} = operation <- Repo.get(Operation, id) do
+      Repo.preload(operation, [:node, :instance])
+    else
+      _ -> nil
+    end
+  end
 
   def current_install_operation(%Node{} = node) do
     case node.install_progress["operation_id"] do

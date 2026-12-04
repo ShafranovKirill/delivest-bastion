@@ -23,7 +23,7 @@ defmodule Bastion.LoginCodes do
 
   def required?, do: is_binary(Telegram.token()) and not is_nil(chat_id())
 
-  def issue(login, ip) do
+  def issue(login, _ip) do
     code =
       1_000_000
       |> :rand.uniform()
@@ -33,11 +33,7 @@ defmodule Bastion.LoginCodes do
 
     id = 24 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
-    text = """
-    🔐 Код входа в Бастион: <code>#{code}</code>
-    Действует #{ttl_minutes()} минут. Вход под #{Telegram.escape(login)} с IP #{Telegram.escape(ip)}.
-    Если входите не вы, смените ADMIN_PASSWORD.
-    """
+    text = "<code>#{code}</code>"
 
     case Telegram.send_message(text, %{chat_id: chat_id(), parse_mode: "HTML"}) do
       {:ok, _message} ->

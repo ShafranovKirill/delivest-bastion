@@ -32,20 +32,23 @@ defmodule BastionWeb.Shared.Status do
     <span
       id={@id}
       class={[
-        "badge whitespace-nowrap",
-        tone_class(@tone),
+        "bs-badge",
         @class
       ]}
+      data-tone={@tone}
+      data-slot="badge"
       {@rest}
-    >{@label}</span>
+    >
+      <.icon name={tone_icon(@tone)} class="size-3 shrink-0" />{@label}
+    </span>
     """
   end
 
-  def tone_class(:success), do: "badge-success"
-  def tone_class(:info), do: "badge-info"
-  def tone_class(:warning), do: "badge-warning"
-  def tone_class(:error), do: "badge-error"
-  def tone_class(:muted), do: "badge-ghost text-base-content/60"
+  defp tone_icon(:success), do: "circle-check"
+  defp tone_icon(:info), do: "info"
+  defp tone_icon(:warning), do: "triangle-alert"
+  defp tone_icon(:error), do: "circle-alert"
+  defp tone_icon(:muted), do: "info"
 
   def domain_state_label("free"), do: "Свободен"
   def domain_state_label("reserved"), do: "Зарезервирован"
@@ -79,7 +82,7 @@ defmodule BastionWeb.Shared.Status do
       class="inline-flex min-h-9 items-center gap-1 text-sm font-medium text-base-content/70 transition-colors hover:text-primary hover:underline"
     >
       {@label}
-      <.icon name="hero-arrow-up-right" class="size-3.5" />
+      <.icon name="arrow-up-right" class="size-3.5" />
     </a>
     <span
       :if={is_nil(@href)}

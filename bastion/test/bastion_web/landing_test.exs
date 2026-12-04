@@ -29,7 +29,7 @@ defmodule BastionWeb.LandingTest do
     refute Map.has_key?(conn |> get("/api/landing/config") |> json_response(200), "yandex_token")
     assert {:error, {:redirect, %{to: "/login"}}} = live(conn, "/landing")
     {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), "/landing")
-    assert html =~ "Настройки лендинга"
+    assert html =~ ~s(id="landing-overview")
   end
 
   test "events validate and deduplicate", %{conn: conn} do
@@ -134,7 +134,7 @@ defmodule BastionWeb.LandingTest do
 
   test "admin saves settings, validates errors and never displays token", %{conn: conn} do
     {:ok, live, _} = live(init_test_session(conn, %{"admin" => "admin"}), "/landing")
-    render_click(element(live, "button[phx-click='tab'][phx-value-tab='settings']"))
+    render_click(element(live, "#landing-tab-settings"))
 
     html =
       live
@@ -166,12 +166,18 @@ defmodule BastionWeb.LandingTest do
   test "admin changes lead status", %{conn: conn} do
     assert {:ok, lead} = Landing.record_lead(lead())
     {:ok, live, _} = live(init_test_session(conn, %{"admin" => "admin"}), "/landing")
-    render_click(element(live, "button[phx-click='tab'][phx-value-tab='leads']"))
+    table = render_click(element(live, "#landing-tab-leads"))
+    refute table =~ lead.contact
+
+    details = render_click(element(live, "#lead-open-#{lead.id}"))
+    assert details =~ lead.contact
+    assert details =~ "Атрибуция"
 
     live
-    |> form("form[phx-change='status']", %{"_lead_id" => lead.id, "status" => "contacted"})
-    |> render_change()
+    |> form("#lead-status-#{lead.id}", %{"status" => "contacted"})
+    |> render_submit()
 
+    assert has_element?(live, "#landing-lead-#{lead.id}", "Связались")
     assert Repo.get!(Lead, lead.id).status == "contacted"
   end
 end

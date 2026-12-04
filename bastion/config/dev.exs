@@ -28,6 +28,7 @@ config :bastion, BastionWeb.Endpoint,
   secret_key_base: "WZM0GUFqyd+5isCyQDMFpLjKVnYpwVrEC+J2eLPt4jVmWC7ZS8FJdJBu7TZl385f",
   watchers: [
     esbuild: {Esbuild, :install_and_run, [:bastion, ~w(--sourcemap=inline --watch)]},
+    esbuild: {Esbuild, :install_and_run, [:shadcn, ~w(--watch)]},
     tailwind: {Tailwind, :install_and_run, [:bastion, ~w(--watch)]}
   ]
 

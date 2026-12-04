@@ -3,11 +3,15 @@ defmodule BastionWeb.NodeLive.Show do
 
   alias Bastion.{Fleet, NodeMaintenance, Nodes}
   alias BastionWeb.NodeLive.Status
+  import BastionWeb.Shared.InfrastructureComponents
   import BastionWeb.Shared.Status, only: [status_badge: 1]
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
-    if connected?(socket), do: Nodes.subscribe()
+    if connected?(socket) do
+      Nodes.subscribe()
+      Process.send_after(self(), :refresh_resources, 15_000)
+    end
 
     case Nodes.get_node(id) do
       nil ->
@@ -20,17 +24,18 @@ defmodule BastionWeb.NodeLive.Show do
            page_title: node.name,
            node: node,
            registration_token: nil,
-           created_instance_id: nil
+           created_instance_id: nil,
+           form_feedback: %{}
          )
          |> load()}
     end
   end
 
   @impl true
-  def handle_event("toggle_maintenance", _, socket) do
+  def handle_event("toggle_maintenance", %{"enabled" => enabled}, socket) do
     node = socket.assigns.node
 
-    case NodeMaintenance.set(node.id, !node.maintenance, socket.assigns.current_admin) do
+    case NodeMaintenance.set(node.id, enabled == "true", socket.assigns.current_admin) do
       {:ok, _} ->
         {:noreply, load(socket)}
 
@@ -41,15 +46,22 @@ defmodule BastionWeb.NodeLive.Show do
 
   def handle_event("reset_registration", _, socket) do
     case Nodes.reset_registration(socket.assigns.node) do
-      {:ok, node, token} -> {:noreply, assign(socket, node: node, registration_token: token)}
-      _ -> {:noreply, put_flash(socket, :error, "Не удалось создать токен")}
+      {:ok, node, token} ->
+        {:noreply,
+         socket |> assign(node: node, registration_token: token) |> feedback(:registration, nil)}
+
+      _ ->
+        {:noreply, feedback(socket, :registration, {:error, "Не удалось создать токен"})}
     end
   end
 
   def handle_event("revoke", _, socket) do
     case Nodes.revoke(socket.assigns.node) do
       {:ok, node} ->
-        {:noreply, socket |> assign(node: node) |> put_flash(:info, "Доступ ноды отозван")}
+        {:noreply,
+         socket
+         |> assign(node: node, registration_token: nil)
+         |> put_flash(:info, "Доступ ноды отозван")}
 
       _ ->
         {:noreply, put_flash(socket, :error, "Не удалось отозвать доступ")}
@@ -74,11 +86,15 @@ defmodule BastionWeb.NodeLive.Show do
          socket
          |> assign(created_instance_id: placement.instance_id)
          |> load()
-         |> put_flash(:info, "Франшиза подготовлена")}
+         |> feedback(:placement, {:info, "Франшиза подготовлена"})}
 
       {:error, reason} ->
         {:noreply,
-         put_flash(socket, :error, "Не удалось подготовить франшизу: #{inspect(reason)}")}
+         feedback(
+           socket,
+           :placement,
+           {:error, "Не удалось подготовить франшизу: #{inspect(reason)}"}
+         )}
     end
   end
 
@@ -95,10 +111,11 @@ defmodule BastionWeb.NodeLive.Show do
   def handle_event("retry_install", %{"node" => attrs}, socket) do
     case Nodes.retry_install(socket.assigns.node, attrs) do
       {:ok, _, _} ->
-        {:noreply, socket |> load() |> put_flash(:info, "Повтор установки запущен")}
+        {:noreply,
+         socket |> load() |> put_flash(:info, "Повтор установки запущен") |> feedback(:retry, nil)}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Повтор не начат: #{inspect(reason)}")}
+        {:noreply, feedback(socket, :retry, {:error, "Повтор не начат: #{inspect(reason)}"})}
     end
   end
 
@@ -114,13 +131,25 @@ defmodule BastionWeb.NodeLive.Show do
 
   def handle_event("public_addresses", %{"node" => attrs}, socket) do
     case Nodes.update_public_addresses(socket.assigns.node, attrs) do
-      {:ok, _} -> {:noreply, socket |> load() |> put_flash(:info, "Адреса сохранены")}
-      {:error, _} -> {:noreply, put_flash(socket, :error, "Укажите публичный IP-адрес")}
+      {:ok, _} ->
+        {:noreply, socket |> load() |> feedback(:addresses, {:info, "Адреса сохранены"})}
+
+      {:error, _} ->
+        {:noreply, feedback(socket, :addresses, {:error, "Укажите публичный IP-адрес"})}
     end
   end
 
   @impl true
   def handle_info(:nodes_updated, socket), do: {:noreply, load(socket)}
+
+  def handle_info(:refresh_resources, socket) do
+    Process.send_after(self(), :refresh_resources, 15_000)
+    {:noreply, load(socket)}
+  end
+
+  defp feedback(socket, form, message) do
+    assign(socket, :form_feedback, Map.put(socket.assigns.form_feedback, form, message))
+  end
 
   defp load(socket) do
     node = Nodes.get_node(socket.assigns.node.id)
@@ -131,8 +160,13 @@ defmodule BastionWeb.NodeLive.Show do
     assign(socket,
       node: node,
       resources: Fleet.node_resources(node),
+      connection: Status.connection_label(node),
+      readiness: Status.readiness_label(node),
       placements: Nodes.list_placements(node.id),
       operations: operations,
+      install_operation: install_operation,
+      current_operation:
+        Enum.find(operations, &(&1.status in ~w(pending running waiting_external))),
       can_retry_install:
         node.ssh_host && !Fleet.connected?(node) &&
           install_operation && install_operation.status in ["error", "unknown"],
@@ -155,92 +189,323 @@ defmodule BastionWeb.NodeLive.Show do
       flash={@flash}
       current_admin={@current_admin}
       page_title={@page_title}
-      current_path="/nodes"
+      current_path={~p"/nodes/#{@node.id}"}
     >
-      <.link navigate={~p"/nodes"} class="link text-sm">← Серверы</.link>
+      <div class="bs-infra-page">
+        <div class="bs-infra-toolbar">
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <.status_badge :if={@node.maintenance} label="Обслуживание" tone={:warning} />
+            <span class="bs-infra-muted text-sm">Node {@node.version || "—"}</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              id="prepare-placement-open"
+              type="button"
+              class="bs-button bs-button-primary"
+              data-open-dialog="prepare-placement-panel"
+            >
+              Подготовить размещение
+            </button>
+            <.infrastructure_menu id="node-actions" label="Действия с сервером">
+              <button type="button" class="bs-menu-item" data-open-dialog="node-installation">Подробности установки</button>
+              <button type="button" class="bs-menu-item" data-open-dialog="node-addresses">Публичные IP</button>
+              <button
+                id="toggle-node-maintenance"
+                type="button"
+                class="bs-menu-item"
+                data-open-dialog="node-maintenance-confirmation"
+              >
+                {if @node.maintenance,
+                  do: "Разрешить новые размещения",
+                  else: "Запретить новые размещения"}
+              </button>
+              <button
+                :if={@can_retry_install}
+                type="button"
+                class="bs-menu-item"
+                data-open-dialog="node-retry"
+              >Повторить установку</button>
+              <button
+                :if={@can_cancel_install}
+                type="button"
+                class="bs-menu-item"
+                data-open-dialog="node-cancel-install"
+              >Отменить установку</button>
+              <button type="button" class="bs-menu-item" data-open-dialog="node-registration">Новый токен регистрации</button>
+              <button type="button" class="bs-menu-item bs-danger" data-open-dialog="node-revoke">Отозвать доступ</button>
+            </.infrastructure_menu>
+          </div>
+        </div>
 
-      <dl class="grid gap-4 rounded-xl border border-base-300 bg-base-100 p-5 sm:grid-cols-3">
-        <div>
-          <dt class="text-sm text-base-content/60">Node</dt><dd>{@node.version || "Нет данных"}</dd>
-        </div>
-        <div>
-          <dt class="text-sm text-base-content/60">Последняя связь</dt><dd>
-            {format_time(@node.last_seen_at)}
-          </dd>
-        </div>
-        <div>
-          <dt class="text-sm text-base-content/60">Франшиз</dt><dd>{length(@placements)}</dd>
-        </div>
-      </dl>
-      <section
-        id="node-maintenance"
-        class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3"
+        <section class="bs-infra-card bs-infra-section" aria-label="Состояние сервера">
+          <dl class="bs-infra-facts">
+            <div>
+              <dt class="text-sm bs-infra-muted">Установка</dt><dd id="install-status">
+                <.status_badge
+                  label={Status.install_label(@node)}
+                  tone={Status.tone(Status.install_label(@node))}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt class="text-sm bs-infra-muted">Связь</dt><dd id="connection-status">
+                <.status_badge
+                  label={@connection}
+                  tone={Status.tone(@connection)}
+                />
+              </dd>
+            </div>
+            <div>
+              <dt class="text-sm bs-infra-muted">Готовность</dt><dd id="readiness-status">
+                <.status_badge
+                  label={@readiness}
+                  tone={Status.tone(@readiness)}
+                />
+              </dd>
+            </div>
+          </dl>
+          <p class="bs-infra-muted mt-2 text-xs">
+            Последняя связь: {Fleet.time(@node.last_seen_at)} · Франшиз: {length(@placements)}
+          </p>
+          <p :if={@node.maintenance} id="node-maintenance" class="mt-2 text-sm text-warning">
+            Новые размещения приостановлены. Действующие установки продолжают работать.
+          </p>
+          <p :if={@node.install_error || Status.check_failures(@node) != []} class="mt-2 text-sm">
+            <button
+              id="node-installation-open"
+              type="button"
+              class="bs-link bs-danger"
+              data-open-dialog="node-installation"
+            >
+              Подробности ошибки установки или проверки
+            </button>
+          </p>
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <p :if={@current_operation} class="text-sm">
+              Текущая операция: {operation_label(@current_operation.action)} · {operation_status(
+                @current_operation.status
+              )}
+            </p>
+            <button
+              id="node-operations-open"
+              type="button"
+              class="bs-button bs-button-outline"
+              data-open-dialog="node-operations"
+            >
+              Операции сервера
+            </button>
+          </div>
+        </section>
+
+        <section
+          class="bs-infra-card bs-infra-section"
+          aria-label="Ресурсы и сертификаты"
+        >
+          <h2 class="font-semibold">Ресурсы сервера</h2>
+          <p class="text-sm bs-infra-muted">Замер: {Fleet.time(@node.sampled_at)}</p>
+          <p :for={warning <- @resources.warnings} class="text-sm text-warning">{warning}</p>
+          <div :if={@node.sampled_at} class="bs-infra-facts mt-3">
+            <div>
+              <span class="text-sm bs-infra-muted">CPU</span><p class="font-semibold">
+                {percent(@node.metrics["cpu_percent"])} · {count(@node.metrics["cpus"])} ядер
+              </p>
+            </div>
+            <div>
+              <span class="text-sm bs-infra-muted">RAM доступно</span><p class="font-semibold">
+                {gigabytes(get_in(@node.metrics, ["memory", "available_kb"]))} из {gigabytes(
+                  get_in(@node.metrics, ["memory", "total_kb"])
+                )}
+              </p>
+            </div>
+            <div>
+              <span class="text-sm bs-infra-muted">Диск</span><p
+                :for={disk <- List.wrap(@node.metrics["disks"])}
+                class="font-semibold"
+              >
+                {disk["filesystem"]}: {gigabytes(disk["free_kb"])} свободно · {percent(
+                  disk["used_percent"]
+                )} занято
+              </p><p :if={List.wrap(@node.metrics["disks"]) == []}>Нет данных</p>
+            </div>
+          </div>
+          <div class="bs-infra-divider" id="renewal-status">
+            <h2 class="font-semibold">Продление сертификатов</h2>
+            <p>
+              {if get_in(@node.infrastructure, ["renewal", "ok"]) == true,
+                do: "Проверено",
+                else: "Требует проверки"}
+            </p>
+            <p>
+              Последняя проверка: {get_in(@node.infrastructure, ["renewal", "checked_at"]) ||
+                "Нет данных"}
+            </p>
+            <p :if={get_in(@node.infrastructure, ["renewal", "error"])} class="bs-danger">
+              {get_in(@node.infrastructure, ["renewal", "error"])}
+            </p>
+          </div>
+        </section>
+
+        <section class="bs-infra-card" aria-labelledby="node-placements-title">
+          <h2 id="node-placements-title" class="bs-infra-section font-semibold">
+            Франшизы на сервере
+          </h2>
+          <table class="bs-infra-table" data-slot="table">
+            <thead>
+              <tr>
+                <th scope="col">Франшиза</th><th scope="col">Размещение</th><th scope="col">
+                  <span class="sr-only">Действия</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={placement <- @placements} id={"node-placement-#{placement.instance_id}"}>
+                <td>
+                  <.link
+                    navigate={~p"/instances/#{placement.instance_id}"}
+                    class="bs-link font-semibold"
+                  >{placement.instance.name}</.link>
+                  <p :for={guard <- placement.restart_guard} class="text-xs text-warning">
+                    {if guard["state"] == "tripped",
+                      do: "Остановлены автоперезапуски · #{guard["service"]}",
+                      else: "Не удалось проверить автоперезапуски"}
+                  </p>
+                </td>
+                <td data-label="Размещение">
+                  <p>{placement.observed_state || "Нет данных"}</p>
+                  <p class="bs-infra-muted text-xs">
+                    {placement.project_name} · 127.0.0.1:{placement.gateway_port}
+                  </p>
+                </td>
+                <td class="bs-infra-row-actions">
+                  <.infrastructure_menu
+                    id={"placement-actions-#{placement.instance_id}"}
+                    label={"Действия: #{placement.instance.name}"}
+                  >
+                    <.link
+                      :if={placement.state == "active" && @node.maintenance}
+                      navigate={~p"/instances/#{placement.instance_id}/move"}
+                      id={"move-from-node-#{placement.instance_id}"}
+                      class="bs-menu-item"
+                    >
+                      Перенести
+                    </.link>
+                    <button
+                      type="button"
+                      class="bs-menu-item"
+                      phx-click="command"
+                      phx-value-instance-id={placement.instance_id}
+                      phx-value-action="status"
+                    >
+                      Статус
+                    </button>
+                    <button
+                      :for={action <- ~w(stop start)}
+                      type="button"
+                      class={["bs-menu-item", action == "stop" && "bs-danger"]}
+                      data-open-dialog={"placement-#{action}-#{placement.instance_id}"}
+                    >
+                      {action_label(action)}
+                    </button>
+                  </.infrastructure_menu>
+                  <.infrastructure_confirmation
+                    :for={action <- ~w(stop start)}
+                    id={"placement-#{action}-#{placement.instance_id}"}
+                    title={"#{action_label(action)} «#{placement.instance.name}»?"}
+                    description={
+                      if action == "stop",
+                        do: "Витрина и API станут недоступны до запуска.",
+                        else: "Node получит команду запустить сервисы франшизы."
+                    }
+                    return_focus={"placement-actions-#{placement.instance_id}"}
+                  >
+                    <button
+                      type="button"
+                      class={[
+                        "bs-button",
+                        if(action == "stop", do: "bs-button-danger", else: "bs-button-primary")
+                      ]}
+                      phx-click="command"
+                      phx-value-instance-id={placement.instance_id}
+                      phx-value-action={action}
+                      data-close-dialog
+                    >
+                      {action_label(action)}
+                    </button>
+                  </.infrastructure_confirmation>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          <p :if={@placements == []} class="bs-infra-empty">Нет размещённых франшиз.</p>
+        </section>
+      </div>
+
+      <.infrastructure_dialog
+        id="node-installation"
+        title="Подробности установки"
+        variant="sheet"
+        return_focus="node-actions"
       >
-        <h2 class="font-semibold">Режим обслуживания</h2>
-        <p :if={@node.maintenance} class="text-warning">
-          Новые размещения приостановлены. Действующие установки продолжают работать.
-        </p>
-        <button
-          type="button"
-          class="btn btn-sm"
-          phx-click="toggle_maintenance"
-          id="toggle-node-maintenance"
-        >
-          {if @node.maintenance, do: "Разрешить новые размещения", else: "Запретить новые размещения"}
-        </button>
-      </section>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Состояние сервера</h2>
-        <dl class="grid gap-4 sm:grid-cols-3">
-          <div>
-            <dt class="text-sm text-base-content/60">Установка</dt><dd id="install-status">
-              <.status_badge
-                label={Status.install_label(@node)}
-                tone={Status.tone(Status.install_label(@node))}
-              />
-            </dd>
-          </div>
-          <div>
-            <dt class="text-sm text-base-content/60">Связь</dt><dd id="connection-status">
-              <.status_badge
-                label={Status.connection_label(@node)}
-                tone={Status.tone(Status.connection_label(@node))}
-              />
-            </dd>
-          </div>
-          <div>
-            <dt class="text-sm text-base-content/60">Готовность</dt><dd id="readiness-status">
-              <.status_badge
-                label={Status.readiness_label(@node)}
-                tone={Status.tone(Status.readiness_label(@node))}
-              />
-            </dd>
-          </div>
-        </dl>
-        <p :if={@node.install_error} class="text-sm text-error">{@node.install_error}</p>
-        <ul
-          :if={Status.check_failures(@node) != []}
-          id="infrastructure-failures"
-          class="text-sm text-warning"
-        >
-          <li :for={failure <- Status.check_failures(@node)}>{failure}</li>
-        </ul>
-        <p
-          :if={
-            Status.readiness_label(@node) == "Требуется настройка" and
-              Status.check_failures(@node) == []
-          }
-          class="text-sm text-warning"
-        >
-          Сервер не прислал детали проверок инфраструктуры.
-        </p>
-        <p>{@node.ssh_login}@{@node.ssh_host}:{@node.ssh_port} · {@node.ssh_fingerprint}</p>
+        <div class="bs-sheet-section">
+          <.status_badge
+            label={Status.install_label(@node)}
+            tone={Status.tone(Status.install_label(@node))}
+          />
+          <p :if={@node.ssh_host} class="break-all">
+            {@node.ssh_login}@{@node.ssh_host}:{@node.ssh_port} · {@node.ssh_fingerprint}
+          </p>
+          <p :if={@node.install_error} class="text-sm bs-danger">{@node.install_error}</p>
+          <ul
+            :if={Status.check_failures(@node) != []}
+            id="infrastructure-failures"
+            class="text-sm text-warning"
+          >
+            <li :for={failure <- Status.check_failures(@node)}>{failure}</li>
+          </ul>
+          <p
+            :if={
+              @readiness == "Требуется настройка" and
+                Status.check_failures(@node) == []
+            }
+            class="text-sm text-warning"
+          >
+            Сервер не прислал детали проверок инфраструктуры.
+          </p>
+          <p>{@node.ssh_login}@{@node.ssh_host}:{@node.ssh_port} · {@node.ssh_fingerprint}</p>
+          <p :if={@install_operation} class="bs-infra-muted text-xs">
+            Начато: {Fleet.time(@install_operation.inserted_at)}
+          </p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button
+            :if={@can_retry_install}
+            type="button"
+            class="bs-button bs-button-primary"
+            data-open-dialog="node-retry"
+            data-close-dialog
+          >Повторить установку</button>
+          <button
+            :if={@can_cancel_install}
+            type="button"
+            class="bs-button bs-button-outline"
+            data-open-dialog="node-cancel-install"
+            data-close-dialog
+          >Отменить установку</button>
+        </div>
+      </.infrastructure_dialog>
+
+      <.infrastructure_dialog
+        :if={@can_retry_install}
+        id="node-retry"
+        title="Повторить установку"
+        description="Проверьте адрес и отпечаток сервера. Введите пароль или SSH-ключ заново."
+        return_focus="node-actions"
+      >
         <.form
-          :if={@can_retry_install}
           for={to_form(%{}, as: :node)}
           id="retry-node-install"
           phx-submit="retry_install"
-          class="grid gap-3 sm:grid-cols-2"
+          class="bs-infra-form"
         >
           <.input name="node[host]" value={@node.ssh_host} label="Адрес" required />
           <.input name="node[port]" value={@node.ssh_port} type="number" label="Порт" required />
@@ -253,22 +518,24 @@ defmodule BastionWeb.NodeLive.Show do
           />
           <.input name="node[password]" value="" type="password" label="Пароль" />
           <.input name="node[private_key]" value="" type="textarea" label="Ключ" />
-          <button class="btn btn-sm self-end">Повторить установку</button>
+          <button
+            class="bs-button bs-button-primary justify-self-end"
+            phx-disable-with="Запускаем…"
+          >Повторить установку</button>
         </.form>
-        <button
-          :if={@can_cancel_install}
-          type="button"
-          class="btn btn-sm btn-outline"
-          phx-click="cancel_stalled_install"
-          data-confirm="Отменить ожидание установки этого сервера?"
-        >
-          Отменить установку
-        </button>
+        <.infrastructure_feedback feedback={@form_feedback[:retry]} />
+      </.infrastructure_dialog>
+
+      <.infrastructure_dialog
+        id="node-addresses"
+        title="Публичные IP"
+        return_focus="node-actions"
+      >
         <.form
           for={to_form(%{}, as: :node)}
           id="node-public-addresses"
           phx-submit="public_addresses"
-          class="flex gap-3"
+          class="bs-infra-form"
         >
           <.input
             name="node[public_ipv4]"
@@ -280,72 +547,29 @@ defmodule BastionWeb.NodeLive.Show do
             value={@node.public_ipv6 || ""}
             label="Публичный IPv6"
           />
-          <button class="btn btn-sm self-end">Сохранить IP</button>
+          <button
+            class="bs-button bs-button-primary justify-self-end"
+            phx-disable-with="Сохраняем…"
+          >Сохранить IP</button>
         </.form>
-      </section>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Ресурсы сервера</h2>
-        <p class="text-sm text-base-content/60">Замер: {format_time(@node.sampled_at)}</p>
-        <p :if={!@resources.connected} class="text-sm text-warning">Связь с нодой потеряна.</p>
-        <p :for={warning <- @resources.warnings} class="text-sm text-warning">{warning}</p>
-        <div class="grid gap-4 sm:grid-cols-3">
-          <div>
-            <span class="text-sm text-base-content/60">CPU</span><p class="font-semibold">
-              {percent(@node.metrics["cpu_percent"])} · {count(@node.metrics["cpus"])} ядер
-            </p>
-          </div>
-          <div>
-            <span class="text-sm text-base-content/60">RAM доступно</span><p class="font-semibold">
-              {gigabytes(get_in(@node.metrics, ["memory", "available_kb"]))} из {gigabytes(
-                get_in(@node.metrics, ["memory", "total_kb"])
-              )}
-            </p>
-          </div>
-          <div>
-            <span class="text-sm text-base-content/60">Диск</span><p
-              :for={disk <- List.wrap(@node.metrics["disks"])}
-              class="font-semibold"
-            >
-              {disk["filesystem"]}: {gigabytes(disk["free_kb"])} свободно · {percent(
-                disk["used_percent"]
-              )} занято
-            </p><p :if={List.wrap(@node.metrics["disks"]) == []}>Нет данных</p>
-          </div>
-        </div>
-      </section>
-      <section id="renewal-status" class="rounded-xl border border-base-300 bg-base-100 p-5">
-        <h2 class="font-semibold">Продление сертификатов</h2>
-        <p>
-          {if get_in(@node.infrastructure, ["renewal", "ok"]) == true,
-            do: "Проверено",
-            else: "Требует проверки"}
-        </p>
-        <p>
-          Последняя проверка: {get_in(@node.infrastructure, ["renewal", "checked_at"]) || "Нет данных"}
-        </p>
-        <p :if={get_in(@node.infrastructure, ["renewal", "error"])} class="text-error">
-          {get_in(@node.infrastructure, ["renewal", "error"])}
-        </p>
-      </section>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Доступ ноды</h2>
-        <div class="flex flex-wrap gap-2">
-          <button type="button" class="btn btn-sm" phx-click="reset_registration">Новый токен регистрации</button>
-          <button type="button" class="btn btn-sm btn-error" phx-click="revoke">Отозвать доступ</button>
-        </div>
-        <code :if={@registration_token} class="block break-all select-all">{@registration_token}</code>
-      </section>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Подготовленная установка</h2>
-        <p class="text-sm text-base-content/60">
-          Укажите постоянный ID из локального реестра Node и данные подготовленного Compose-проекта.
+        <.infrastructure_feedback feedback={@form_feedback[:addresses]} />
+      </.infrastructure_dialog>
+
+      <.infrastructure_dialog
+        id="prepare-placement-panel"
+        title="Подготовленная установка"
+        description="Укажите постоянный ID из реестра Node и параметры подготовленного Compose-проекта."
+        return_focus="prepare-placement-open"
+      >
+        <p :if={@node.maintenance} class="mt-3 text-sm text-warning">
+          Новые размещения приостановлены на время обслуживания.
         </p>
         <.form
           id="prepare-instance"
           for={%{}}
           as={:placement}
           phx-submit="prepare"
-          class="grid gap-3 sm:grid-cols-3"
+          class="bs-infra-form"
         >
           <.input name="placement[instance_id]" value="" label="ID франшизы (UUID)" required />
           <.input name="placement[name]" value="" label="Название франшизы" required />
@@ -359,61 +583,129 @@ defmodule BastionWeb.NodeLive.Show do
           />
           <.input name="placement[site_host]" value="" label="Адрес сайта" />
           <.input name="placement[api_host]" value="" label="Адрес API" />
-          <button class="btn btn-primary self-end" disabled={@node.maintenance}>Подготовить</button>
+          <button
+            class="bs-button bs-button-primary justify-self-end"
+            disabled={@node.maintenance}
+            phx-disable-with="Готовим…"
+          >Подготовить</button>
         </.form>
         <p :if={@created_instance_id} class="text-sm">
           ID подготовленной франшизы: <code class="select-all">{@created_instance_id}</code>
         </p>
-      </section>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Франшизы на сервере</h2>
-        <div
-          :for={placement <- @placements}
-          class="flex flex-wrap items-center gap-3 border-t border-base-300 pt-3"
-        >
-          <.link navigate={~p"/instances/#{placement.instance_id}"} class="link font-semibold">{placement.instance.name}</.link>
-          <span class="text-sm text-base-content/60">{placement.project_name} · 127.0.0.1:{placement.gateway_port} · {placement.observed_state ||
-            "Нет данных"}</span>
-          <p :for={guard <- placement.restart_guard} class="text-sm text-warning">
-            {if guard["state"] == "tripped",
-              do: "Остановлены автоперезапуски · #{guard["service"]}",
-              else: "Не удалось проверить автоперезапуски"}
-          </p>
-          <div class="ml-auto flex gap-2">
-            <.link
-              :if={placement.state == "active" && @node.maintenance}
-              navigate={~p"/instances/#{placement.instance_id}/move"}
-              id={"move-from-node-#{placement.instance_id}"}
-              class="btn btn-sm"
-            >Перенести</.link>
-            <button
-              :for={action <- ~w(status stop start)}
-              type="button"
-              class="btn btn-sm"
-              phx-click="command"
-              phx-value-instance-id={placement.instance_id}
-              phx-value-action={action}
-            >{action_label(action)}</button>
-          </div>
+        <.infrastructure_feedback feedback={@form_feedback[:placement]} />
+      </.infrastructure_dialog>
+
+      <.infrastructure_confirmation
+        id="node-maintenance-confirmation"
+        title="Изменить режим обслуживания?"
+        description={
+          if @node.maintenance,
+            do: "Сервер снова сможет принимать новые размещения.",
+            else: "Новые размещения будут приостановлены. Действующие установки продолжат работать."
+        }
+        return_focus="node-actions"
+      >
+        <button
+          type="button"
+          class="bs-button bs-button-primary"
+          phx-click="toggle_maintenance"
+          phx-value-enabled={to_string(!@node.maintenance)}
+          data-close-dialog
+        >Подтвердить</button>
+      </.infrastructure_confirmation>
+
+      <.infrastructure_confirmation
+        :if={@can_cancel_install}
+        id="node-cancel-install"
+        title="Отменить ожидание установки?"
+        description="Bastion перестанет ожидать текущую установку. Повторить подключение можно из карточки сервера."
+        return_focus="node-actions"
+      >
+        <button
+          type="button"
+          class="bs-button bs-button-danger"
+          phx-click="cancel_stalled_install"
+          data-close-dialog
+        >Отменить установку</button>
+      </.infrastructure_confirmation>
+
+      <.infrastructure_dialog
+        id="node-registration"
+        title="Новый токен регистрации"
+        description="Предыдущий токен регистрации будет заменён. Скопируйте новый токен для запуска Node."
+        return_focus="node-actions"
+      >
+        <div :if={@registration_token} class="bs-infra-callout" role="status">
+          <code class="block break-all select-all">{@registration_token}</code>
         </div>
-        <p :if={@placements == []} class="text-base-content/60">Нет размещённых франшиз.</p>
-      </section>
-      <section class="rounded-xl border border-base-300 bg-base-100 p-5 space-y-3">
-        <h2 class="font-semibold">Последние операции</h2>
-        <.link navigate={~p"/operations"} class="link text-sm">Открыть журнал</.link>
-        <p :for={operation <- Enum.take(@operations, 10)} class="text-sm">
-          {operation.action} · {operation.status} · {operation.instance && operation.instance.name}
-        </p>
-      </section>
+        <div class="bs-infra-actions mt-4">
+          <button type="button" class="bs-button bs-button-outline" data-close-dialog>Закрыть</button>
+          <button
+            type="button"
+            class="bs-button bs-button-primary"
+            phx-click="reset_registration"
+            phx-disable-with="Создаём…"
+          >
+            {if @registration_token, do: "Заменить токен", else: "Создать токен"}
+          </button>
+        </div>
+        <.infrastructure_feedback feedback={@form_feedback[:registration]} />
+      </.infrastructure_dialog>
+
+      <.infrastructure_confirmation
+        id="node-revoke"
+        title="Отозвать доступ Node?"
+        description="Текущее подключение будет разорвано. Для возвращения сервера в Bastion потребуется новая регистрация."
+        return_focus="node-actions"
+      >
+        <button type="button" class="bs-button bs-button-danger" phx-click="revoke" data-close-dialog>Отозвать доступ</button>
+      </.infrastructure_confirmation>
+
+      <.infrastructure_dialog
+        id="node-operations"
+        title="Операции сервера"
+        variant="sheet"
+        return_focus="node-operations-open"
+      >
+        <.link navigate={~p"/operations"} class="bs-link text-sm font-medium">Открыть журнал</.link>
+        <p :if={@operations == []} class="bs-infra-empty">Операций пока нет.</p>
+        <div :for={operation <- Enum.take(@operations, 10)} class="bs-sheet-section">
+          <p class="font-semibold">
+            {operation_label(operation.action)} · {operation_status(operation.status)}
+          </p>
+          <p class="bs-infra-muted text-xs">
+            {Fleet.time(operation.inserted_at)} · {operation.requested_by || "Система"}
+          </p>
+          <.link
+            :if={operation.instance}
+            navigate={~p"/instances/#{operation.instance_id}"}
+            class="bs-link"
+          >{operation.instance.name}</.link>
+          <p :if={operation.result["reason"] || operation.result["message"]}>
+            {operation.result["reason"] || operation.result["message"]}
+          </p>
+        </div>
+      </.infrastructure_dialog>
     </Layouts.app>
     """
   end
 
-  defp action_label("status"), do: "Статус"
+  defp operation_label("provision_node"), do: "Установка Node"
+  defp operation_label("node_maintenance"), do: "Режим обслуживания"
+  defp operation_label("status"), do: "Проверка статуса"
+  defp operation_label("start"), do: "Запуск"
+  defp operation_label("stop"), do: "Остановка"
+  defp operation_label(action), do: action
+
+  defp operation_status("pending"), do: "Ожидает"
+  defp operation_status("running"), do: "Выполняется"
+  defp operation_status("waiting_external"), do: "Ожидает внешнего условия"
+  defp operation_status("ok"), do: "Успешно"
+  defp operation_status("error"), do: "Ошибка"
+  defp operation_status("unknown"), do: "Результат неизвестен"
+
   defp action_label("stop"), do: "Остановить"
   defp action_label("start"), do: "Запустить"
-  defp format_time(nil), do: "Нет данных"
-  defp format_time(at), do: Calendar.strftime(at, "%d.%m.%Y %H:%M UTC")
 
   defp percent(value) when is_number(value),
     do: :erlang.float_to_binary(value / 1, decimals: 1) <> "%"

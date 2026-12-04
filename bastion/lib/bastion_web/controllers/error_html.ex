@@ -1,24 +1,36 @@
 defmodule BastionWeb.ErrorHTML do
-  @moduledoc """
-  This module is invoked by your endpoint in case of errors on HTML requests.
-
-  See config/config.exs.
-  """
+  @moduledoc "User-facing HTML error pages."
   use BastionWeb, :html
 
-  # If you want to customize your error pages,
-  # uncomment the embed_templates/1 call below
-  # and add pages to the error directory:
-  #
-  #   * lib/bastion_web/controllers/error_html/404.html.heex
-  #   * lib/bastion_web/controllers/error_html/500.html.heex
-  #
-  # embed_templates "error_html/*"
+  alias BastionWeb.SessionHTML
 
-  # The default is to render a plain text page based on
-  # the template name. For example, "404.html" becomes
-  # "Not Found".
-  def render(template, _assigns) do
-    Phoenix.Controller.status_message_from_template(template)
+  def render("404.html", _assigns) do
+    page("404", "Страница не найдена", "Проверьте адрес или вернитесь к обзору.")
+  end
+
+  def render("500.html", _assigns) do
+    page("500", "Ошибка на сервере", "Вернитесь к обзору и попробуйте ещё раз.")
+  end
+
+  def render(template, _assigns), do: Phoenix.Controller.status_message_from_template(template)
+
+  defp page(status, title, description) do
+    Layouts.root(%{
+      page_title: title,
+      inner_content: content(%{status: status, title: title, description: description})
+    })
+  end
+
+  defp content(assigns) do
+    ~H"""
+    <SessionHTML.auth_shell flash={%{}}>
+      <div class="space-y-2">
+        <p class="text-sm text-base-content/60">{@status}</p>
+        <h1 class="text-xl font-semibold tracking-tight">{@title}</h1>
+        <p class="text-sm text-base-content/70">{@description}</p>
+      </div>
+      <.link href={~p"/"} class="bs-button bs-button-primary w-full">На обзор</.link>
+    </SessionHTML.auth_shell>
+    """
   end
 end

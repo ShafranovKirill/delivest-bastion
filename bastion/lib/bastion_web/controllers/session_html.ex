@@ -9,34 +9,31 @@ defmodule BastionWeb.SessionHTML do
   def new(assigns) do
     ~H"""
     <.auth_shell flash={@flash}>
-      <div class="text-center">
-        <h1 class="font-display text-2xl font-bold">Бастион</h1>
-        <p class="text-sm text-base-content/60">Войдите, чтобы продолжить</p>
-      </div>
-      <.form for={@form} id="login-form" action={~p"/login"} class="flex flex-col gap-2">
+      <h1 class="text-2xl font-semibold tracking-tight">Войти</h1>
+      <.form for={@form} id="login-form" action={~p"/login"} class="flex flex-col gap-4">
         <.input
           field={@form[:login]}
           type="text"
           label="Логин"
-          placeholder="Введите логин"
           autocomplete="username"
           required
+          class="bs-input"
         />
         <.input
           field={@form[:password]}
           type="password"
           label="Пароль"
-          placeholder="••••••••"
           autocomplete="current-password"
           required
+          class="bs-input"
         />
         <button
           id="login-submit"
           type="submit"
-          class="btn btn-primary mt-4 w-full phx-submit-loading:opacity-70"
+          class="bs-button bs-button-primary mt-1 w-full"
           phx-disable-with="Входим…"
         >
-          Войти <.icon name="hero-chevron-right" />
+          Войти
         </button>
       </.form>
       <p :if={Bastion.LoginCodes.required?()} class="text-center text-xs text-base-content/60">
@@ -50,17 +47,21 @@ defmodule BastionWeb.SessionHTML do
   attr :flash, :map, default: %{}
 
   def code(assigns) do
-    assigns = Map.put(assigns, :ttl, Bastion.LoginCodes.ttl_minutes())
+    assigns =
+      Map.merge(assigns, %{
+        ttl: Bastion.LoginCodes.ttl_minutes(),
+        code_error: Phoenix.Flash.get(assigns.flash, :error)
+      })
 
     ~H"""
     <.auth_shell flash={@flash}>
-      <div class="text-center">
-        <h1 class="font-display text-2xl font-bold">Код из Telegram</h1>
+      <div class="space-y-1">
+        <h1 class="text-2xl font-semibold tracking-tight">Код из Telegram</h1>
         <p class="text-sm text-base-content/60">
           Бот прислал 6 цифр. Код действует {@ttl} минут.
         </p>
       </div>
-      <.form for={@form} id="login-code-form" action={~p"/login/code"} class="flex flex-col gap-2">
+      <.form for={@form} id="login-code-form" action={~p"/login/code"} class="flex flex-col gap-4">
         <.input
           field={@form[:code]}
           label="Код"
@@ -69,19 +70,21 @@ defmodule BastionWeb.SessionHTML do
           pattern="[0-9]*"
           maxlength="6"
           autofocus
+          aria-invalid={if @code_error, do: "true"}
+          aria-describedby={if @code_error, do: "login-error"}
           required
-          class="input w-full text-center text-2xl tracking-[0.5em] font-mono"
+          class="bs-input bs-code-input"
         />
         <button
           id="login-code-submit"
           type="submit"
-          class="btn btn-primary mt-4 w-full phx-submit-loading:opacity-70"
+          class="bs-button bs-button-primary mt-1 w-full"
           phx-disable-with="Проверяем…"
         >
-          Войти <.icon name="hero-chevron-right" />
+          Войти
         </button>
       </.form>
-      <.link id="login-code-restart" href={~p"/login"} class="btn btn-ghost w-full">
+      <.link id="login-code-restart" href={~p"/login"} class="bs-button bs-button-outline w-full">
         Вернуться ко входу
       </.link>
     </.auth_shell>
@@ -91,14 +94,17 @@ defmodule BastionWeb.SessionHTML do
   attr :flash, :map, required: true
   slot :inner_block, required: true
 
-  defp auth_shell(assigns) do
+  def auth_shell(assigns) do
     ~H"""
-    <div class="foundation-shell min-h-screen bg-base-200 text-base-content">
+    <div class="foundation-shell bs-auth min-h-dvh text-base-content">
       <div class="absolute right-4 top-4 z-10 flex items-center gap-2">
         <BastionWeb.Shell.theme_toggle />
       </div>
-      <div class="flex min-h-screen flex-col items-center justify-center px-4 pb-4 pt-20">
-        <div class="w-full max-w-md space-y-4 rounded-box border border-base-300 bg-base-100 p-6">
+      <div class="flex min-h-dvh flex-col items-center justify-center px-4 pb-4 pt-16">
+        <div class="bs-auth-card w-full max-w-sm space-y-4" data-slot="card">
+          <div class="mb-5 flex items-center gap-2 text-sm font-semibold">
+            <img src={~p"/icons/icon.svg"} class="size-6" alt="" /> Бастион
+          </div>
           <.error_flash flash={@flash} />
           {render_slot(@inner_block)}
         </div>
@@ -115,8 +121,8 @@ defmodule BastionWeb.SessionHTML do
     assigns = assign(assigns, :message, Phoenix.Flash.get(flash, :error))
 
     ~H"""
-    <div :if={@message} role="alert" class="alert alert-error">
-      <.icon name="hero-exclamation-triangle" class="size-5 shrink-0" />
+    <div :if={@message} id="login-error" role="alert" class="bs-alert bs-danger" data-slot="alert">
+      <.icon name="triangle-alert" class="size-5 shrink-0" />
       <span>{@message}</span>
     </div>
     """

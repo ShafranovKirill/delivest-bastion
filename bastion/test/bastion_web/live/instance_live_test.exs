@@ -77,7 +77,7 @@ defmodule BastionWeb.InstanceLiveTest do
     placement = placement |> Ecto.Changeset.change(state: "active") |> Bastion.Repo.update!()
     Bastion.MobileRegistry.observe(id, placement.id, %{"status" => "unavailable"})
 
-    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{id}")
+    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{id}?tab=settings")
     assert has_element?(view, "#mobile-registry-status", "Источник недоступен")
     refute has_element?(view, "#mobile-registry-empty")
 
@@ -119,18 +119,18 @@ defmodule BastionWeb.InstanceLiveTest do
     refute has_element?(lv, "#managed-create-form")
     refute has_element?(lv, "#update-all")
     refute has_element?(lv, "main h1", "Франшизы")
-    assert has_element?(lv, "#instances thead th", "Админка")
+    assert has_element?(lv, "#instances thead th", "Ссылки")
     assert has_element?(lv, "#instances thead th", "Сайт")
 
     assert has_element?(
              lv,
-             "#instances tbody[phx-update='stream'] #instance-#{instance.id} > td:nth-child(4)",
+             "#instances tbody[phx-update='stream'] #instance-#{instance.id} > td:last-child",
              "Админка"
            )
 
     assert has_element?(
              lv,
-             "#instances tbody[phx-update='stream'] #instance-#{instance.id} > td:nth-child(5)",
+             "#instances tbody[phx-update='stream'] #instance-#{instance.id} > td:last-child",
              "Сайт"
            )
 
@@ -192,22 +192,27 @@ defmodule BastionWeb.InstanceLiveTest do
     view |> element("#managed-create-open") |> render_click()
     draft_path = assert_patch(view)
     assert has_element?(view, "#managed-create-form")
-    assert has_element?(view, "#managed-create-title", "Как называется франшиза?")
+    assert has_element?(view, "#managed-create-dialog-title", "Как называется франшиза?")
     view |> form("#managed-create-form", franchise: %{"name" => "Cafe"}) |> render_submit()
-    assert has_element?(view, "#managed-create-title", "Какое короткое имя использовать?")
+    assert has_element?(view, "#managed-create-dialog-title", "Какое короткое имя использовать?")
     view |> form("#managed-create-form", franchise: %{"short_name" => "cafe"}) |> render_submit()
-    assert has_element?(view, "#managed-create-title", "На каком адресе открыть сайт?")
+    assert has_element?(view, "#managed-create-dialog-title", "На каком адресе открыть сайт?")
     assert has_element?(view, "#managed-create-addresses dd", "api-cafe.delivest.ru")
 
     view
     |> form("#managed-create-form", franchise: %{"site_choice" => "subdomain"})
     |> render_submit()
 
-    assert has_element?(view, "#managed-create-title", "На каком сервере разместить франшизу?")
+    assert has_element?(
+             view,
+             "#managed-create-dialog-title",
+             "На каком сервере разместить франшизу?"
+           )
+
     assert has_element?(view, "#managed-create-node-#{node.id} dd", "8.0 ГиБ")
     assert has_element?(view, "#managed-create-node-#{node.id} p", "Мало свободной RAM")
     view |> form("#managed-create-form", franchise: %{"node_id" => node.id}) |> render_submit()
-    assert has_element?(view, "#managed-create-title", "Всё верно?")
+    assert has_element?(view, "#managed-create-dialog-title", "Всё верно?")
     assert has_element?(view, "#managed-create-addresses dd", "media-cafe.delivest.ru")
 
     [token] =
@@ -218,9 +223,9 @@ defmodule BastionWeb.InstanceLiveTest do
       |> LazyHTML.attribute("value")
 
     {:ok, reconnected, _} = live(log_in(conn), draft_path)
-    assert has_element?(reconnected, "#managed-create-title", "Как называется франшиза?")
+    assert has_element?(reconnected, "#managed-create-dialog-title", "Как называется франшиза?")
     render_change(reconnected, "create_recover", %{"draft_token" => token})
-    assert has_element?(reconnected, "#managed-create-title", "Всё верно?")
+    assert has_element?(reconnected, "#managed-create-dialog-title", "Всё верно?")
     assert has_element?(reconnected, "#managed-create-addresses dd", "cafe.delivest.ru")
 
     view |> form("#managed-create-form") |> render_submit()
@@ -232,9 +237,16 @@ defmodule BastionWeb.InstanceLiveTest do
     assert Enum.map(Instances.list_instances(), & &1.id) == [id]
 
     {:ok, show, _} = live(log_in(conn), ~p"/instances/#{id}")
+    assert has_element?(show, "#instance-active-operation", "Создание франшизы")
+    show |> element("#instance-active-operation") |> render_click()
     assert has_element?(show, "#managed-creation")
     assert has_element?(show, "#managed-retry-create")
-    assert has_element?(show, "#managed-cancel-create[data-confirm*='DNS-записи останутся']")
+
+    assert has_element?(
+             show,
+             "#managed-cancel-create[data-action-confirm*='DNS-записи останутся']"
+           )
+
     show |> element("#managed-retry-create") |> render_click()
     assert length(Bastion.Nodes.operations_for(id)) == 1
     show |> element("#managed-cancel-create") |> render_click()
@@ -267,7 +279,7 @@ defmodule BastionWeb.InstanceLiveTest do
     assert has_element?(view, "#managed-create-cancel-confirm")
     view |> element("button[phx-click='create_keep']") |> render_click()
     refute has_element?(view, "#managed-create-cancel-confirm")
-    assert has_element?(view, "#managed-create-title", "Какое короткое имя использовать?")
+    assert has_element?(view, "#managed-create-dialog-title", "Какое короткое имя использовать?")
 
     view |> element("button[phx-click='create_cancel']", "Отмена") |> render_click()
     view |> element("button[phx-click='create_discard']") |> render_click()
@@ -308,7 +320,7 @@ defmodule BastionWeb.InstanceLiveTest do
     )
     |> render_submit()
 
-    assert has_element?(view, "#managed-create-title", "На каком сервере")
+    assert has_element?(view, "#managed-create-dialog-title", "На каком сервере")
     assert has_element?(view, "#managed-create-no-server a[href='/nodes']", "Серверы")
     assert has_element?(view, "#managed-create-submit[disabled]")
     view |> element("button[phx-click='create_back']") |> render_click()
@@ -448,7 +460,7 @@ defmodule BastionWeb.InstanceLiveTest do
       |> Plug.Conn.send_resp(200, "site")
     end)
 
-    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{id}")
+    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{id}?tab=settings")
     assert has_element?(view, "#binding-#{new.id} [phx-click=managed_confirm_browser]")
     refute has_element?(view, "#binding-#{new.id} [phx-click=managed_activate_domain]")
     view |> element("#binding-#{new.id} [phx-click=managed_confirm_browser]") |> render_click()
@@ -475,7 +487,7 @@ defmodule BastionWeb.InstanceLiveTest do
     })
     |> Bastion.Repo.insert!()
 
-    {:ok, retry_view, _} = live(log_in(conn), ~p"/instances/#{id}")
+    {:ok, retry_view, _} = live(log_in(conn), ~p"/instances/#{id}?tab=settings")
     assert has_element?(retry_view, "#managed-retry-rollback")
     retry_view |> element("#managed-retry-rollback") |> render_click()
     assert hd(Bastion.Nodes.operations_for(id)).action == "domain_rollback"
@@ -515,16 +527,16 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, list, _} = live(log_in(conn), ~p"/instances")
     assert has_element?(list, "#server-open-#{good.id}[href='http://localhost:4000/staff']")
     assert has_element?(list, "#client-open-#{good.id}[href='http://localhost:3000/shop']")
-    assert has_element?(list, "span#server-open-#{unsafe.id}", "Не настроен")
-    assert has_element?(list, "span#client-open-#{unsafe.id}", "Не настроен")
-    assert has_element?(list, "span#server-open-#{blank.id}", "Не настроен")
-    assert has_element?(list, "span#client-open-#{blank.id}", "Не настроен")
-    assert has_element?(list, "span#server-open-#{malformed.id}", "Не настроен")
-    assert has_element?(list, "span#client-open-#{malformed.id}", "Не настроен")
+    assert has_element?(list, "span#server-open-#{unsafe.id}", "Нет админки")
+    assert has_element?(list, "span#client-open-#{unsafe.id}", "Нет сайта")
+    assert has_element?(list, "span#server-open-#{blank.id}", "Нет админки")
+    assert has_element?(list, "span#client-open-#{blank.id}", "Нет сайта")
+    assert has_element?(list, "span#server-open-#{malformed.id}", "Нет админки")
+    assert has_element?(list, "span#client-open-#{malformed.id}", "Нет сайта")
 
     {:ok, detail, _} = live(log_in(build_conn()), ~p"/instances/#{unsafe.id}")
-    assert has_element?(detail, "span#detail-server-open", "Не настроен")
-    assert has_element?(detail, "span#detail-client-open", "Не настроен")
+    assert has_element?(detail, "span#detail-server-open", "Нет админки")
+    assert has_element?(detail, "span#detail-client-open", "Нет сайта")
   end
 
   test "problematic instances come first without showing problem details in the list", %{
@@ -555,11 +567,10 @@ defmodule BastionWeb.InstanceLiveTest do
 
     {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=updates")
     render_async(lv)
-    assert has_element?(lv, "#technical-details:not([open]) #containers", "server")
-    assert has_element?(lv, "#tab-state-panel > #uptime:first-child")
-    assert has_element?(lv, "#tab-state-panel > #load:nth-child(2)")
+    refute has_element?(lv, "#containers")
+    refute has_element?(lv, "#tab-state-panel")
     refute has_element?(lv, "#instance-start")
-    assert has_element?(lv, "#module-settings:not([open]) #instance-restart")
+    refute has_element?(lv, "#instance-restart")
 
     assert has_element?(lv, "#instance-update")
     render_submit(lv, "install_release", %{"release" => %{"version" => "9.9.9"}})
@@ -569,7 +580,11 @@ defmodule BastionWeb.InstanceLiveTest do
 
     [command] = Instances.list_commands(instance.id)
     Instances.command_finished(instance.id, command.id, true, "all good")
-    assert render(lv) =~ "all good"
+    refute render(lv) =~ "all good"
+    lv |> element("#detail-#{command.id}") |> render_click()
+    assert has_element?(lv, "#technical-detail-#{command.id}", "all good")
+    render_click(lv, "close_technical_detail")
+    refute has_element?(lv, "#technical-detail-#{command.id}")
   end
 
   test "installed current release cannot be installed again", %{conn: conn} do
@@ -600,6 +615,7 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, lv, _} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=updates")
     assert has_element?(lv, "#agent-upgrade-required")
     assert has_element?(lv, "#instance-update[disabled]")
+    lv |> element("#tab-settings") |> render_click()
     assert has_element?(lv, "#agent-update")
   end
 
@@ -661,17 +677,15 @@ defmodule BastionWeb.InstanceLiveTest do
     Bastion.SiteAlerts.check(previous, status)
 
     {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}")
+    refute has_element?(lv, "#app-stats")
+    refute has_element?(lv, "#latest-errors")
+    lv |> element("#tab-state") |> render_click()
     assert has_element?(lv, "#app-stats", "5.0 МБ")
-    assert has_element?(lv, "#tab-state-panel > #uptime:first-child")
-    assert has_element?(lv, "#tab-state-panel > #app-stats:nth-child(2)")
-    assert has_element?(lv, "#tab-state-panel > #load:nth-child(3)")
+    assert has_element?(lv, "#tab-state-panel > #uptime")
+    assert has_element?(lv, "#tab-state-panel > #load")
 
-    assert has_element?(
-             lv,
-             "#module-logs:not([open]) #technical-details:not([open]) #checks"
-           )
-
-    assert has_element?(lv, "#module-errors:not([open]) #latest-errors")
+    lv |> element("#tab-logs") |> render_click()
+    assert has_element?(lv, "#technical-details:not([open]) #checks")
 
     lv |> element("#tab-errors") |> render_click()
     assert has_element?(lv, "#latest-errors", "boom")
@@ -699,7 +713,8 @@ defmodule BastionWeb.InstanceLiveTest do
   test "maintenance starts and finishes from the instance page", %{conn: conn} do
     instance = instance_fixture()
     {:ok, lv, _} = live(log_in(conn), ~p"/instances/#{instance.id}")
-    assert has_element?(lv, "#module-settings:not([open]) #instance-stop")
+    refute has_element?(lv, "#instance-stop")
+    lv |> element("#tab-settings") |> render_click()
     refute has_element?(lv, "#maintenance-form")
 
     lv |> element("#maintenance-open") |> render_click()
@@ -714,7 +729,7 @@ defmodule BastionWeb.InstanceLiveTest do
     assert has_element?(lv, "#maintenance-history [id^=maintenance-window-]")
 
     lv |> element("#tab-settings") |> render_click()
-    assert has_element?(lv, "#danger-zone #instance-stop")
+    assert has_element?(lv, "#agent-actions-menu-items #instance-stop")
     assert has_element?(lv, "#instance-management #instance-restart")
   end
 
@@ -723,7 +738,7 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, _} = Instances.record_heartbeat(instance.id, healthy_status())
     bring_online(instance)
 
-    {:ok, lv, _} = live(log_in(conn), ~p"/instances/#{instance.id}")
+    {:ok, lv, _} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=settings")
     refute has_element?(lv, "#instance-start")
 
     stopped = put_in(healthy_status(), ["containers", Access.at(0), "state"], "exited")
@@ -748,7 +763,7 @@ defmodule BastionWeb.InstanceLiveTest do
     timestamp = Calendar.strftime(now, "%d.%m.%Y %H:%M:%S UTC")
 
     refute has_element?(lv, "#recent-operations")
-    assert has_element?(lv, "#module-settings:not([open])")
+    refute has_element?(lv, "#tab-settings-panel")
 
     lv |> element("#tab-history") |> render_click()
 
@@ -788,7 +803,8 @@ defmodule BastionWeb.InstanceLiveTest do
     bring_online(instance)
 
     {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=settings")
-    refute has_element?(lv, "#env-form")
+    refute has_element?(lv, "#env-editor")
+    assert has_element?(lv, "#env-form[hidden] textarea", "")
 
     lv |> element("#env-load") |> render_click()
     assert_receive {:agent_got, "env_read", %{}}
@@ -799,16 +815,24 @@ defmodule BastionWeb.InstanceLiveTest do
     assert has_element?(lv, "#env-form textarea", "PHX_HOST=a.example.com")
     refute render(lv) =~ "<pre"
 
+    lv |> form("#env-form", %{"content" => "PHX_HOST=b.example.com\n"}) |> render_change()
+    render_click(lv, "close_env")
+    refute has_element?(lv, "#env-editor")
+    refute render(lv) =~ "PHX_HOST=b.example.com"
+    lv |> element("#env-load") |> render_click()
+    assert has_element?(lv, "#env-editor textarea", "PHX_HOST=b.example.com")
+
     lv |> form("#env-form", %{"content" => "PHX_HOST=b.example.com\n"}) |> render_submit()
     assert_receive {:agent_got, "env_write", %{"content" => "PHX_HOST=b.example.com\n"}}
   end
 
   test "offline agents get no commands and can be removed", %{conn: conn} do
     instance = instance_fixture()
-    {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=settings")
+    {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=updates")
 
-    assert lv |> element("#instance-update") |> render() =~ "disabled"
+    assert has_element?(lv, "#instance-update[disabled]")
 
+    lv |> element("#tab-settings") |> render_click()
     lv |> element("#delete-instance") |> render_click()
     assert_redirect(lv, ~p"/instances")
     assert Instances.list_instances() == []
@@ -840,7 +864,7 @@ defmodule BastionWeb.InstanceLiveTest do
 
     lv |> element("#backup-now") |> render_click()
     assert_receive {:agent_got, "backup", %{"upload_url" => _}}
-    assert has_element?(lv, "#backup-list .badge", "идёт")
+    assert has_element?(lv, "#backup-list .bs-badge", "идёт")
   end
 
   test "a dump file can be uploaded and restored", %{conn: conn} do
@@ -888,7 +912,7 @@ defmodule BastionWeb.InstanceLiveTest do
       )
     end
 
-    {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}")
+    {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=state")
 
     assert has_element?(lv, "#load-now", "13%")
     assert has_element?(lv, "#load-now", "4 ядер")
@@ -896,7 +920,7 @@ defmodule BastionWeb.InstanceLiveTest do
     assert has_element?(lv, "#load-memory", "в среднем 25%")
 
     lv |> element("button[phx-value-period=month]") |> render_click()
-    assert has_element?(lv, "button.btn-active[phx-value-period=month]")
+    assert has_element?(lv, "button[aria-pressed='true'][phx-value-period=month]")
     assert has_element?(lv, "#load-cpu polyline")
   end
 
@@ -919,12 +943,12 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, _} = Instances.record_heartbeat(instance.id, status)
 
     {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}")
-    refute has_element?(lv, "#tab-errors .badge")
+    refute has_element?(lv, "#crm-order-o1")
+    assert has_element?(lv, "#franchise-problem-summary", "Проблемы · 1")
 
     lv |> element("#tab-errors") |> render_click()
-    assert has_element?(lv, "#errors-summary .badge", "1")
     assert has_element?(lv, "#crm-order-o1", "A017")
-    assert has_element?(lv, "#crm-order-o1", "не ушёл")
+    assert has_element?(lv, "#crm-order-o1", "Не ушёл")
 
     {:ok, list, _html} = live(log_in(conn), ~p"/instances")
     refute has_element?(list, "#instance-#{instance.id}", "CRM: 1")
@@ -942,7 +966,7 @@ defmodule BastionWeb.InstanceLiveTest do
   } do
     instance = instance_fixture()
     {:ok, lv, _} = live(log_in(conn), ~p"/instances/#{instance.id}")
-    assert has_element?(lv, "#module-settings:not([open])")
+    refute has_element?(lv, "#tab-settings-panel")
     refute has_element?(lv, "#instance-actions #instance-backup")
     refute has_element?(lv, "#instance-actions #maintenance-open")
     lv |> element("#edit-client") |> render_click()
@@ -991,7 +1015,7 @@ defmodule BastionWeb.InstanceLiveTest do
 
     assert has_element?(
              lv,
-             "#module-settings #client-payment",
+             "#client-card #client-payment",
              Calendar.strftime(due_on, "%d.%m.%Y")
            )
   end
@@ -1061,11 +1085,11 @@ defmodule BastionWeb.InstanceLiveTest do
       :offline
     )
 
-    assert has_element?(lv, "#problem-#{instance.id} .badge-error", "Недоступен")
+    assert has_element?(lv, "#overview-site-#{instance.id} [data-tone='error']", "Недоступен")
     refute has_element?(lv, "#instance-#{instance.id}", "timeout")
 
     Instances.update_checks(instance, %{"site" => %{"ok" => true, "status" => 200}}, :ok)
-    refute has_element?(lv, "#problem-#{instance.id} .badge-error")
+    refute has_element?(lv, "#overview-site-#{instance.id} [data-tone='error']")
     assert has_element?(lv, "#problem-#{instance.id}", "Нет свежих данных")
   end
 
@@ -1084,25 +1108,44 @@ defmodule BastionWeb.InstanceLiveTest do
     assert has_element?(lv, "#problem-#{instance.id}", "Ошибки")
   end
 
-  test "modules start closed and can be opened independently", %{conn: conn} do
+  test "direct filtered list does not stream the unfiltered rows first", %{conn: conn} do
+    match = instance_fixture(%{info: %{"name" => "Pizza North"}})
+    other = instance_fixture(%{info: %{"name" => "Pizza South"}})
+    {:ok, view, _} = live(log_in(conn), ~p"/instances?#{%{q: "North"}}")
+    assert has_element?(view, "#instance-#{match.id}")
+    refute has_element?(view, "#instance-#{other.id}")
+
+    view |> form("#instance-search", search: "absent") |> render_change()
+    assert has_element?(view, "#instances[hidden]")
+    assert has_element?(view, "#instances-empty", "не найдены")
+    refute has_element?(view, "#instance-#{match.id}")
+
+    view |> form("#instance-search", search: "") |> render_change()
+    refute has_element?(view, "#instances[hidden]")
+    assert has_element?(view, "#instance-#{match.id}")
+    assert has_element?(view, "#instance-#{other.id}")
+  end
+
+  test "detail tabs preserve the search and render only the selected panel", %{conn: conn} do
     instance = instance_fixture()
-    {:ok, lv, _} = live(log_in(conn), ~p"/instances/#{instance.id}")
-    assert has_element?(lv, "#instance-modules")
-
-    for id <- ~w(errors updates state backups logs history settings) do
-      assert has_element?(lv, "#module-#{id}:not([open])")
-    end
-
-    refute has_element?(lv, "#instance-modules > details[open]")
+    params = %{q: instance.name}
+    {:ok, lv, _} = live(log_in(conn), ~p"/instances/#{instance.id}?#{params}")
+    assert has_element?(lv, "#tab-client[aria-current='page']")
+    assert has_element?(lv, "#client-card")
+    refute has_element?(lv, "#tab-errors-panel")
 
     lv |> element("#tab-errors") |> render_click()
-    lv |> element("#tab-settings") |> render_click()
-    assert has_element?(lv, "#module-errors[open]")
-    assert has_element?(lv, "#module-settings[open]")
+    assert_patch(lv, ~p"/instances/#{instance.id}?#{Map.put(params, :tab, "errors")}")
+    assert has_element?(lv, "#tab-errors[aria-current='page']")
+    assert has_element?(lv, "#tab-errors-panel")
+    refute has_element?(lv, "#client-card")
+
     Instances.record_heartbeat(instance.id, healthy_status())
-    assert has_element?(lv, "#module-settings[open]")
-    lv |> element("#tab-errors") |> render_click()
-    assert has_element?(lv, "#module-errors:not([open])")
-    assert has_element?(lv, "#module-settings[open]")
+    assert has_element?(lv, "#tab-errors[aria-current='page']")
+
+    lv |> element("#tab-client") |> render_click()
+    assert has_element?(lv, "#client-card")
+    refute has_element?(lv, "#tab-errors-panel")
+    assert has_element?(lv, "a[href='#{~p"/instances?#{params}"}']", "Франшизы")
   end
 end

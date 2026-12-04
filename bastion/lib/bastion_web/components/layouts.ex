@@ -29,6 +29,8 @@ defmodule BastionWeb.Layouts do
   attr :current_admin, :string, default: nil
   attr :page_title, :string, default: nil
   attr :current_path, :string, default: nil
+  attr :breadcrumbs, :list, default: []
+  attr :section_path, :string, default: nil
 
   attr :current_scope, :map,
     default: nil,
@@ -44,6 +46,8 @@ defmodule BastionWeb.Layouts do
       title={@page_title || "Бастион"}
       admin={@current_admin}
       current_path={@current_path}
+      breadcrumbs={@breadcrumbs}
+      section_path={@section_path}
     >
       {render_slot(@inner_block)}
     </BastionWeb.Shell.shell>
@@ -71,7 +75,14 @@ defmodule BastionWeb.Layouts do
 
   def flash_group(assigns) do
     ~H"""
-    <div id={@id} aria-live="polite">
+    <div
+      id={@id}
+      class="bs-toaster"
+      aria-live="polite"
+      phx-hook="ShadcnToast"
+      data-widgets-url={~p"/assets/js/widgets.js"}
+    >
+      <div id={"#{@id}-widget"} data-toast-mount phx-update="ignore"></div>
       <.flash kind={:info} flash={@flash} />
       <.flash kind={:error} flash={@flash} />
 
@@ -87,7 +98,7 @@ defmodule BastionWeb.Layouts do
         hidden
       >
         Пробуем переподключиться
-        <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
+        <.icon name="refresh-cw" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
 
       <.flash
@@ -102,7 +113,7 @@ defmodule BastionWeb.Layouts do
         hidden
       >
         Пробуем переподключиться
-        <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
+        <.icon name="refresh-cw" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
     </div>
     """

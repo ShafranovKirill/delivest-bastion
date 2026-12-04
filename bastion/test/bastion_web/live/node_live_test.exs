@@ -30,12 +30,33 @@ defmodule BastionWeb.NodeLiveTest do
 
     assert render(detail) =~ "Pilot A"
     detail |> element("button[phx-value-action='stop']") |> render_click()
-    assert [%{action: "stop", instance_id: id}] = Nodes.operations_for(instance_id)
+    assert [%{action: "stop", instance_id: id} = operation] = Nodes.operations_for(instance_id)
     assert id == instance_id
 
-    {:ok, _, journal} = live(conn, ~p"/operations")
-    assert journal =~ "Pilot A"
-    assert journal =~ "Ожидает"
+    {:ok, journal, html} = live(conn, ~p"/operations")
+    assert html =~ "Pilot A"
+    assert html =~ "В очереди"
+
+    render_click(element(journal, "#operation-open-#{operation.id}"))
+    sheet = "#journal-detail-#{operation.id}"
+    assert has_element?(journal, sheet, "Результат пока недоступен")
+
+    updated =
+      operation
+      |> Ecto.Changeset.change(status: "error", result: %{"reason" => "Локальный сбой"})
+      |> Bastion.Repo.update!()
+
+    send(journal.pid, {:node_operation_updated, updated})
+    assert has_element?(journal, sheet, "Локальный сбой")
+    assert has_element?(journal, "#operation-#{operation.id}", "Ошибка")
+
+    {:ok, direct, _} = live(conn, ~p"/operations?#{%{operation: operation.id, q: "Pilot A"}}")
+    assert has_element?(direct, sheet, "Локальный сбой")
+    render_hook(direct, "close_operation")
+    assert_patch(direct, ~p"/operations?#{%{q: "Pilot A"}}")
+    refute has_element?(direct, sheet)
+    assert has_element?(direct, "#operation-#{operation.id}")
+    refute has_element?(direct, "#operation-#{operation.id} pre")
   end
 
   test "registration endpoint consumes token once", %{conn: conn} do
@@ -125,7 +146,7 @@ defmodule BastionWeb.NodeLiveTest do
     assert Nodes.list_nodes() == []
     refute render(list) =~ "Шаг 2 из 4"
     list |> element("#toggle-manual-registration") |> render_click()
-    assert render(list) =~ "Создать токен ручной регистрации"
+    assert has_element?(list, "#manual-registration h2", "Ручная регистрация")
   end
 
   test "heartbeat connection and infrastructure readiness are distinct", %{conn: conn} do
