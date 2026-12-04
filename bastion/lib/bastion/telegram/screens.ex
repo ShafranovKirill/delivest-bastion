@@ -5,6 +5,7 @@ defmodule Bastion.Telegram.Screens do
 
   alias Bastion.{Alerts, Backups, Downtime, Health, Images, Instances, Telegram, Updates}
   alias Bastion.Instances.Instance
+  alias Bastion.Telegram.FleetScreens
   alias BastionWeb.InstanceLive.Links
 
   @levels %{
@@ -32,10 +33,12 @@ defmodule Bastion.Telegram.Screens do
     pages = max(1, ceil(length(ordered) / @page_size))
     page = min(page, pages - 1)
 
+    now = DateTime.utc_now()
+
     rows =
       ordered
       |> Enum.slice(page * @page_size, @page_size)
-      |> Enum.map(&[{&1.name, "i:" <> &1.id}])
+      |> Enum.map(&[FleetScreens.franchise_button(&1, now)])
 
     pagination =
       [
@@ -45,10 +48,11 @@ defmodule Bastion.Telegram.Screens do
       |> Enum.reject(&is_nil/1)
 
     text = "<b>#{title}</b>"
+    overview = [[{"Обзор", "fleet"}]]
 
     cond do
       rows == [] ->
-        {text <> "\nФраншиз пока нет.", []}
+        {text <> "\nФраншиз пока нет.", overview}
 
       title != "Все франшизы" ->
         text =
@@ -59,10 +63,10 @@ defmodule Bastion.Telegram.Screens do
         {text, rows ++ [[{"Все франшизы", "l"}]]}
 
       pagination == [] ->
-        {text, rows}
+        {text, overview ++ rows}
 
       true ->
-        {text <> " · #{page + 1}/#{pages}", rows ++ [pagination]}
+        {text <> " · #{page + 1}/#{pages}", overview ++ rows ++ [pagination]}
     end
   end
 

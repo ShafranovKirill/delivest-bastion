@@ -89,7 +89,7 @@ defmodule Bastion.TelegramTest do
     refute body["reply_markup"]
   end
 
-  test "the start shows only franchises, one per row" do
+  test "the start shows health after each franchise name and links to the overview" do
     alpha = healthy(%{"name" => "Alpha"})
     pizza = instance_fixture(%{info: %{"name" => "Pizza <North>"}})
 
@@ -97,9 +97,34 @@ defmodule Bastion.TelegramTest do
     assert_received {:telegram, "sendMessage", %{"text" => "<b>Все франшизы</b>"} = list}
 
     assert [
-             [%{"text" => "Alpha", "callback_data" => "i:" <> alpha.id}],
-             [%{"text" => "Pizza <North>", "callback_data" => "i:" <> pizza.id}]
+             [%{"text" => "Обзор", "callback_data" => "fleet"}],
+             [%{"text" => "Alpha 🟢", "callback_data" => "i:" <> alpha.id}],
+             [%{"text" => "Pizza <North> 🔴", "callback_data" => "i:" <> pizza.id}]
            ] == list["reply_markup"]["inline_keyboard"]
+  end
+
+  test "the overview summarizes nodes and franchises and links back to the list" do
+    {:ok, node, token} = Nodes.create_node("Connected")
+    {:ok, _, _} = Nodes.register(token, 1)
+
+    Nodes.get_node(node.id)
+    |> Ecto.Changeset.change(last_seen_at: DateTime.utc_now())
+    |> Repo.update!()
+
+    {:ok, _, _} = Nodes.create_node("Disconnected")
+    healthy(%{"name" => "Alpha"})
+    instance_fixture(%{info: %{"name" => "Unknown"}})
+    planned = healthy(%{"name" => "Maintenance"})
+    {:ok, _} = Maintenance.start(planned, 30)
+
+    press("fleet")
+    assert_received {:telegram, "editMessageText", %{"text" => text} = overview}
+
+    assert text ==
+             "<b>Обзор</b>\n<b>Ноды</b> · 2 · на связи 1 · без связи 1\n" <>
+               "<b>Франшизы</b> · 3 · в работе 1 · нет свежих данных 1 · на обслуживании 1"
+
+    assert buttons(overview) == [{"Все франшизы", "l"}]
   end
 
   test "all franchises remain reachable when the list spans multiple pages" do
@@ -112,7 +137,7 @@ defmodule Bastion.TelegramTest do
     assert_received {:telegram, "editMessageText",
                      %{"text" => "<b>Все франшизы</b> · 2/2"} = list}
 
-    assert [{"Franchise 50", "i:" <> _}, {"Назад", "l:0"}] = buttons(list)
+    assert [{"Обзор", "fleet"}, {"Franchise 50 🔴", "i:" <> _}, {"Назад", "l:0"}] = buttons(list)
   end
 
   test "a text finds the site and its card links the site and the admin" do
