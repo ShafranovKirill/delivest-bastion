@@ -5,19 +5,19 @@ defmodule Bastion.Telegram.Screens do
 
   alias Bastion.{Alerts, Backups, Downtime, Health, Images, Instances, Telegram, Updates}
   alias Bastion.Instances.Instance
-  alias Bastion.Telegram.FleetScreens
+  alias BastionWeb.InstanceLive.Links
 
   @levels %{
-    ok: {"🟢", "работает"},
-    warning: {"🟡", "есть предупреждения"},
-    down: {"🔴", "ошибки"},
-    offline: {"⚫", "агент не на связи"},
-    stopped: {"⏸", "выключен по плану"},
-    maintenance: {"🛠", "обслуживание"},
-    unknown: {"❔", "нет данных"}
+    ok: "работает",
+    warning: "есть предупреждения",
+    down: "ошибки",
+    offline: "агент не на связи",
+    stopped: "выключен по плану",
+    maintenance: "обслуживание",
+    unknown: "нет данных"
   }
 
-  @order [:down, :offline, :warning, :unknown, :maintenance, :stopped, :ok]
+  @page_size 40
 
   @confirm %{
     "rollback" => "Вернуть образы, которые работали до обновления",
@@ -27,49 +27,43 @@ defmodule Bastion.Telegram.Screens do
 
   def confirm?(action), do: action == "update" or Map.has_key?(@confirm, action)
 
-  @doc "Sites with problems first, each with its first problem; the working ones in one line."
-  def instances(instances \\ Instances.list_instances(), title \\ "Сети") do
-    rated =
-      instances
-      |> Enum.map(&{&1, Health.evaluate(&1)})
-      |> Enum.sort_by(fn {instance, health} ->
-        {Enum.find_index(@order, &(&1 == health.level)), instance.name}
-      end)
+  def instances(instances \\ Instances.list_instances(), title \\ "Все франшизы", page \\ 0) do
+    ordered = Enum.sort_by(instances, &String.downcase(&1.name))
+    pages = max(1, ceil(length(ordered) / @page_size))
+    page = min(page, pages - 1)
 
-    {working, others} = Enum.split_with(rated, fn {_instance, health} -> health.level == :ok end)
+    rows =
+      ordered
+      |> Enum.slice(page * @page_size, @page_size)
+      |> Enum.map(&[{&1.name, "i:" <> &1.id}])
 
-    lines =
-      Enum.map(others, fn {instance, health} ->
-        "#{emoji(health.level)} <b>#{escape(instance.name)}</b> — " <>
-          escape(List.first(health.problems) || label(health.level))
-      end)
+    pagination =
+      [
+        if(page > 0, do: {"Назад", "l:#{page - 1}"}),
+        if(page + 1 < pages, do: {"Далее", "l:#{page + 1}"})
+      ]
+      |> Enum.reject(&is_nil/1)
 
-    summary =
-      cond do
-        working == [] -> nil
-        others == [] -> "🟢 Все работают"
-        true -> "🟢 Остальные работают: #{length(working)}"
-      end
+    text = "<b>#{title}</b>"
 
-    text =
-      case rated do
-        [] ->
-          "Пока ни один агент не подключился."
+    cond do
+      rows == [] ->
+        {text <> "\nФраншиз пока нет.", []}
 
-        _ ->
-          ["<b>#{title}</b> · #{length(rated)}", Enum.join(lines, "\n"), summary]
-          |> Enum.reject(&(&1 in [nil, ""]))
-          |> Enum.join("\n")
-      end
+      title != "Все франшизы" ->
+        text =
+          if pages > 1,
+            do: text <> "\nПоказаны первые #{@page_size}. Уточните запрос.",
+            else: text
 
-    buttons =
-      rated
-      |> Enum.map(fn {instance, health} ->
-        {"#{emoji(health.level)} #{instance.name}", "i:" <> instance.id}
-      end)
-      |> Enum.chunk_every(2)
+        {text, rows ++ [[{"Все франшизы", "l"}]]}
 
-    {text, buttons ++ [[{"Обновить данные", "l"}]] ++ FleetScreens.menu()}
+      pagination == [] ->
+        {text, rows}
+
+      true ->
+        {text <> " · #{page + 1}/#{pages}", rows ++ [pagination]}
+    end
   end
 
   def not_found(query) do
@@ -81,40 +75,45 @@ defmodule Bastion.Telegram.Screens do
   def instance(%Instance{} = instance, notice \\ nil) do
     health = Health.evaluate(instance)
     running = Instances.running_command(instance.id)
-    outdated = if instance.online, do: Images.outdated(instance), else: []
     {current, available} = Images.site_versions(instance)
 
     text =
       [
-        "#{emoji(health.level)} <b>#{escape(instance.name)}</b> — #{label(health.level)}",
+        "<b>#{escape(instance.name)}</b>\n",
+        "<b>Состояние</b> · #{String.capitalize(label(health.level))}",
         notice,
-        running && "⏳ #{Instances.action_label(running.action)}…",
-        Alerts.muted?(instance) && "🔕 Без уведомлений до #{time(instance.muted_until)}",
+        running && "#{Instances.action_label(running.action)}…",
+        Alerts.muted?(instance) && "Без уведомлений до #{time(instance.muted_until)}",
         problems(health.problems),
-        "Версия сайта: #{escape(current || "—")}#{if available, do: " → #{escape(available)}", else: ""}",
+        "<b>Delivest</b> · #{escape(current || "Нет данных о версии")}#{if available, do: " · доступна #{escape(available)}", else: ""}",
         facts(instance, health)
       ]
       |> Enum.reject(&(&1 in [nil, false, ""]))
       |> Enum.join("\n")
 
-    {text, instance_buttons(instance, running, outdated)}
+    update =
+      if instance.online and is_nil(running) and "update" in instance.actions,
+        do: "a:update:" <> instance.id
+
+    {text, card_buttons(instance, update)}
   end
 
   @doc "Actions that are needed rarely."
   def more(%Instance{id: id} = instance) do
     power =
       if instance.stopped_at,
-        do: {"▶️ Включить", "a:start:" <> id},
-        else: {"⏸ Выключить", "a:stop:" <> id}
+        do: {"Включить", "a:start:" <> id},
+        else: {"Выключить", "a:stop:" <> id}
 
-    backup = if Backups.supported?(instance), do: [{"💾 Бэкап", "a:backup:" <> id}], else: []
+    backup =
+      if Backups.supported?(instance), do: [{"Резервная копия", "a:backup:" <> id}], else: []
 
     {"<b>#{escape(instance.name)}</b> · ещё",
      [
-       [{"⬆️ Обновить", "a:update:" <> id}, {"♻️ Перезапустить", "a:restart:" <> id}],
+       [{"Обновить Delivest", "a:update:" <> id}, {"Перезапустить", "a:restart:" <> id}],
        [power | backup],
        [mute_button(instance)],
-       [{"⬅️ Назад", "i:" <> id}]
+       [{"Назад", "i:" <> id}]
      ]}
   end
 
@@ -149,12 +148,12 @@ defmodule Bastion.Telegram.Screens do
       |> Enum.reject(&(&1 in [nil, false]))
       |> Enum.join("\n")
 
-    {text, [[{"⬅️ Назад", "i:" <> instance.id}, {"🔄 Обновить", "x:" <> instance.id}]]}
+    {text, [[{"Назад", "i:" <> instance.id}, {"🔄 Обновить", "x:" <> instance.id}]]}
   end
 
   def confirm(%Instance{} = instance, action) do
     {"#{confirm_text(instance, action)} <b>#{escape(instance.name)}</b>?",
-     [[{"✅ Да", "y:#{action}:#{instance.id}"}, {"✖️ Отмена", "i:" <> instance.id}]]}
+     [[{"Да", "y:#{action}:#{instance.id}"}, {"✖️ Отмена", "i:" <> instance.id}]]}
   end
 
   defp confirm_text(instance, "update") do
@@ -165,8 +164,8 @@ defmodule Bastion.Telegram.Screens do
 
   defp confirm_text(_instance, action), do: @confirm[action]
 
-  def notice(%{status: "ok", action: action}), do: "✅ #{Instances.action_label(action)} — готово"
-  def notice(%{action: action}), do: "❌ #{Instances.action_label(action)} — ошибка"
+  def notice(%{status: "ok", action: action}), do: "#{Instances.action_label(action)} — готово"
+  def notice(%{action: action}), do: "#{Instances.action_label(action)} — ошибка"
 
   def command_result(%Instance{} = instance, command) do
     title = "#{escape(instance.name)}: #{Instances.action_label(command.action)}"
@@ -177,78 +176,46 @@ defmodule Bastion.Telegram.Screens do
         else: ""
 
     if command.status == "ok",
-      do: "✅ <b>#{title}</b> — готово#{by}",
-      else: "❌ <b>#{title}</b> — ошибка#{by}\n" <> pre(command.output, 1500)
+      do: "<b>#{title}</b> — готово#{by}",
+      else: "<b>#{title}</b> — ошибка#{by}\n" <> pre(command.output, 1500)
   end
 
-  def error_output(command), do: "❌ <b>Вывод</b>\n" <> pre(command.output, 3500)
+  def error_output(command), do: "<b>Подробности ошибки</b>\n" <> pre(command.output, 3500)
 
-  def logs_file(%Instance{} = instance) do
-    stamp = Calendar.strftime(DateTime.utc_now(), "%Y%m%d-%H%M")
-    slug = instance.name |> String.downcase() |> String.replace(~r/[^\p{L}\p{N}]+/u, "-")
-    "#{String.trim(slug, "-")}-logs-#{stamp}.txt"
-  end
+  defp label(level), do: Map.fetch!(@levels, level)
 
-  def action_label(action) do
-    %{
-      "update" => "⬆️ Обновить",
-      "start" => "▶️ Включить",
-      "stop" => "⏸ Выключить",
-      "restart" => "♻️ Перезапустить",
-      "backup" => "💾 Бэкап"
-    }[action]
-  end
+  def card_buttons(%Instance{} = instance, update) do
+    bastion =
+      {"Открыть в Бастионе", {:url, BastionWeb.Endpoint.url() <> "/instances/" <> instance.id}}
 
-  def emoji(level), do: @levels |> Map.fetch!(level) |> elem(0)
-  def label(level), do: @levels |> Map.fetch!(level) |> elem(1)
-
-  defp instance_buttons(%Instance{id: id} = instance, running, _outdated) do
-    actions =
-      if instance.online and is_nil(running) do
-        power = if instance.stopped_at, do: "start", else: "stop"
-
-        ["update", power, "restart", "backup"]
-        |> Enum.filter(
-          &(&1 in instance.actions and (&1 != "backup" or Backups.supported?(instance)))
-        )
-        |> Enum.map(&{action_label(&1), "a:#{&1}:#{id}"})
-        |> Enum.chunk_every(2)
-      else
-        []
-      end
-
-    (actions ++ [links(instance), [{"⬅️ Сети", "l"}, {"🔄 Статус", "i:" <> id}]])
+    [
+      if(update, do: [{"Обновить Delivest", update}], else: []),
+      [bastion],
+      links(instance),
+      [{"Все франшизы", "l"}]
+    ]
     |> Enum.reject(&(&1 == []))
   end
 
   defp mute_button(instance) do
     if Alerts.muted?(instance),
-      do: {"🔔 Включить уведомления", "cm:" <> instance.id},
-      else: {"🔕 Тихо 1 ч", "cm:" <> instance.id}
+      do: {"Включить уведомления", "cm:" <> instance.id},
+      else: {"Выключить уведомления на час", "cm:" <> instance.id}
   end
 
-  @doc "Buttons to the client site and the staff admin of the site."
-  def links(%Instance{hosts: hosts}) do
+  defp links(%Instance{hosts: hosts}) do
     [
-      link("🌐 Сайт", hosts["site"], ""),
-      link("🛠 Админка", hosts["api"], "/staff/dashboard")
+      link("Админка", Links.server_url(hosts["admin"]) || Links.server_url(hosts["api"])),
+      link("Сайт", Links.client_url(hosts["site"]))
     ]
-    |> Enum.filter(& &1)
+    |> Enum.reject(&is_nil/1)
   end
 
-  defp link(label, host, path) when is_binary(host) do
-    url = "https://#{host}#{path}"
-    if public_url?(url), do: {label, {:url, url}}
+  defp link(label, url) when is_binary(url) do
+    if String.contains?(URI.parse(url).host, "."), do: {label, {:url, url}}
   end
 
-  defp link(_label, _host, _path), do: nil
-
-  defp public_url?(url) do
-    case URI.new(url) do
-      {:ok, %URI{host: host}} when is_binary(host) -> String.contains?(host, ".")
-      _ -> false
-    end
-  end
+  defp link(_label, nil), do: nil
 
   defp facts(instance, health) do
     uptime = Downtime.summary(instance)
@@ -300,7 +267,7 @@ defmodule Bastion.Telegram.Screens do
     "#{icon} #{escape(service)} — #{escape(container["status"] || state)}#{revision}"
   end
 
-  defp container(%{"error" => error}), do: "❌ " <> escape(error)
+  defp container(%{"error" => error}), do: "" <> escape(error)
   defp container(_container), do: nil
 
   defp checks(instance) do
@@ -314,7 +281,7 @@ defmodule Bastion.Telegram.Screens do
 
   defp check(nil), do: "—"
   defp check(%{"ok" => true} = check), do: "#{check["status"]} · #{check["ms"]} мс"
-  defp check(check), do: "❌ " <> escape(to_string(check["status"] || check["error"]))
+  defp check(check), do: "" <> escape(to_string(check["status"] || check["error"]))
 
   defp disk(%{"disk" => %{"used_kb" => used, "total_kb" => total}}) when total > 0,
     do: "диск #{round(used / total * 100)}%"

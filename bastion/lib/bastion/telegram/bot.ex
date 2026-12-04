@@ -10,7 +10,6 @@ defmodule Bastion.Telegram.Bot do
     CrmAlerts,
     Instances,
     ManagedUpdates,
-    Nodes,
     Releases,
     Telegram,
     Updates
@@ -21,7 +20,7 @@ defmodule Bastion.Telegram.Bot do
   require Logger
 
   @notify_actions ~w(update rollback agent_update start stop restart env_write restore)
-  @commands [%{command: "sites", description: "Все сети"}]
+  @commands [%{command: "sites", description: "Все франшизы"}]
 
   @interactive [retry: false, receive_timeout: 3_000, request_timeout: 3_000]
 
@@ -65,6 +64,8 @@ defmodule Bastion.Telegram.Bot do
 
   def handle_update(_update), do: :ignored
 
+  def command_updated(%{action: "logs"}), do: :skipped
+
   def command_updated(command) do
     case Cards.get(command.id) do
       nil -> command_finished(command)
@@ -75,13 +76,10 @@ defmodule Bastion.Telegram.Bot do
   def command_finished(%{status: status} = command) when status in ["ok", "error"] do
     with true <- notify?(command),
          %{} = instance <- Instances.get_instance(command.instance_id) do
-      if command.action == "logs" and status == "ok",
-        do: send_logs(instance, command, %{}),
-        else:
-          Telegram.send_message(Screens.command_result(instance, command), %{
-            parse_mode: "HTML",
-            reply_markup: Telegram.keyboard([[Alerts.open_button(instance)]])
-          })
+      Telegram.send_message(Screens.command_result(instance, command), %{
+        parse_mode: "HTML",
+        reply_markup: Telegram.keyboard([[Alerts.open_button(instance)]])
+      })
     else
       _ -> :skipped
     end
@@ -105,7 +103,6 @@ defmodule Bastion.Telegram.Bot do
   def node_operation_updated(_), do: :skipped
 
   defp notify?(%{action: action}) when action in @notify_actions, do: true
-  defp notify?(%{action: "logs", requested_by: "telegram" <> _}), do: true
   defp notify?(_command), do: false
 
   defp update_card({chat_id, message_id} = card, command) do
@@ -115,21 +112,11 @@ defmodule Bastion.Telegram.Bot do
         edit(card, Screens.instance(instance, Screens.notice(command)))
         reply = %{chat_id: chat_id, reply_parameters: %{message_id: message_id}}
 
-        cond do
-          command.status == "error" and command.output not in [nil, ""] ->
-            Telegram.call(
-              "sendMessage",
-              Map.merge(reply, %{
-                text: Screens.error_output(command),
-                parse_mode: "HTML"
-              })
-            )
-
-          command.action == "logs" and command.status == "ok" ->
-            send_logs(instance, command, reply)
-
-          true ->
-            :ok
+        if command.status == "error" and command.output not in [nil, ""] do
+          Telegram.call(
+            "sendMessage",
+            Map.merge(reply, %{text: Screens.error_output(command), parse_mode: "HTML"})
+          )
         end
       else
         edit(card, Screens.instance(instance))
@@ -137,18 +124,7 @@ defmodule Bastion.Telegram.Bot do
     end
   end
 
-  defp send_logs(instance, command, params) do
-    Telegram.send_document(
-      Screens.logs_file(instance),
-      command.output || "",
-      Map.put(params, :caption, "📜 #{instance.name}: логи")
-    )
-  end
-
   # Any text that is not a command looks for a site by its name or host.
-  defp screen("/overview"), do: FleetScreens.overview()
-  defp screen("/servers"), do: FleetScreens.servers()
-  defp screen("/operations"), do: FleetScreens.operations()
   defp screen("/" <> _command), do: Screens.instances()
 
   defp screen(text) do
@@ -169,19 +145,16 @@ defmodule Bastion.Telegram.Bot do
 
   defp handle_callback(%{"data" => data} = query) do
     case String.split(data, ":", parts: 3) do
-      ["fleet"] ->
-        show(query, FleetScreens.overview())
+      ["n", _id] ->
+        show(query, Screens.instances())
 
-      ["servers"] ->
-        show(query, FleetScreens.servers())
+      ["l", page] ->
+        case Integer.parse(page) do
+          {index, ""} when index >= 0 ->
+            show(query, Screens.instances(Instances.list_instances(), "Все франшизы", index))
 
-      ["operations"] ->
-        show(query, FleetScreens.operations())
-
-      ["n", id] ->
-        case Nodes.get_node(id) do
-          nil -> answer(query, "Сервер не найден")
-          node -> show(query, FleetScreens.node(node))
+          _ ->
+            answer(query)
         end
 
       ["ma", id] ->
@@ -190,7 +163,7 @@ defmodule Bastion.Telegram.Bot do
       ["my", token] ->
         confirm_managed_update(query, token)
 
-      [list] when list in ["l", "m", "d"] ->
+      [list] when list in ~w(l m d fleet servers operations) ->
         show(query, Screens.instances())
 
       ["i", id] ->
@@ -217,8 +190,8 @@ defmodule Bastion.Telegram.Bot do
       ["mute", id] ->
         with_instance(query, id, &mute_from_alert(query, &1))
 
-      ["logs", id] ->
-        with_instance(query, id, &logs_from_alert(query, &1))
+      ["logs", _id] ->
+        answer(query, "Журналы доступны в Бастионе")
 
       ["cx", id, order_id] ->
         with_instance(query, id, &dismiss_order(query, &1, order_id))
@@ -273,13 +246,6 @@ defmodule Bastion.Telegram.Bot do
     edit_buttons(query, [[Alerts.open_button(instance)]])
   end
 
-  defp logs_from_alert(query, instance) do
-    case Instances.send_command(instance, "logs", %{"tail" => "300"}, requester(query["from"])) do
-      {:ok, _command} -> answer(query, "Логи придут файлом")
-      {:error, :offline} -> answer(query, "Агент не на связи")
-    end
-  end
-
   defp dismiss_order(query, instance, order_id) do
     {:ok, _instance} = CrmAlerts.dismiss(instance, order_id)
     answer(query, "Заказ скрыт")
@@ -292,7 +258,7 @@ defmodule Bastion.Telegram.Bot do
       else: run(query, instance, action)
   end
 
-  defp run(query, _instance, action) when action not in ~w(update start stop restart backup logs),
+  defp run(query, _instance, action) when action not in ~w(update start stop restart backup),
     do: answer(query, "Действие недоступно")
 
   defp run(query, instance, action) do
@@ -313,7 +279,6 @@ defmodule Bastion.Telegram.Bot do
       case action do
         "update" -> Updates.update(instance, requested_by)
         "backup" -> backup(instance, requested_by)
-        "logs" -> Instances.send_command(instance, "logs", %{"tail" => "300"}, requested_by)
         _ -> Instances.send_command(instance, action, %{}, requested_by)
       end
 

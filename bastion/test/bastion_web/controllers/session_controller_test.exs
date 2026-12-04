@@ -27,8 +27,7 @@ defmodule BastionWeb.SessionControllerTest do
 
     assert redirected_to(conn) == ~p"/login/code"
     assert_received {:telegram, %{"chat_id" => "42", "text" => text}}
-    assert text =~ "203.0.113.7"
-    [_, code] = Regex.run(~r/<code>(\d{6})<\/code>/, text)
+    assert [_, code] = Regex.run(~r/\A<code>(\d{6})<\/code>\z/, text)
     {recycle(conn), code}
   end
 
@@ -102,6 +101,7 @@ defmodule BastionWeb.SessionControllerTest do
 
     conn = post(conn, ~p"/login", %{"session" => %{"login" => "admin", "password" => "secret"}})
     assert redirected_to(conn) == ~p"/login/code"
-    assert_received {:telegram, %{"text" => "🔐" <> _}}
+    assert_received {:telegram, %{"text" => text}}
+    assert text =~ ~r/\A<code>\d{6}<\/code>\z/
   end
 end
