@@ -1,0 +1,47 @@
+---
+interface Props {
+  demo: string;
+}
+const { demo } = Astro.props;
+---
+
+<section data-franchise-section class="closing" id="contacts" aria-labelledby="closing-title">
+  <div class="closing-photo">
+    <img
+      src="/franchise/dinner.webp"
+      alt="Пицца из доставки на домашнем столе"
+      width="1122"
+      height="1402"
+      loading="lazy"
+    />
+  </div>
+  <div class="closing-copy">
+    <div class="closing-top">
+      <span class="eyebrow pale">Давайте знакомиться</span>
+      <span class="flourish" aria-hidden="true"> ✳ </span>
+    </div>
+    <h2 id="closing-title">Покажем Delivest<br /><em>для вашей сети.</em></h2>
+    <p>
+      Покажем Delivest в деле, обсудим ваш формат, точки и нужные подключения.
+      Решение о запуске — после знакомства с продуктом.
+    </p>
+    <p class="closing-launch-note">Первая оплата за настройку и запуск сайта рассчитывается индивидуально.</p>
+    <div class="actions">
+      <button class="pill gold" type="button" data-lead="pricing">
+        Обсудить подключение <span>↗</span>
+      </button>
+      <a class="under pale-link" href={demo} target="_blank" rel="noopener">
+        Сайт глазами гостя ↗
+      </a>
+    </div>
+    <div class="contact-links">
+      <a href="tel:+79255355278">+7 925 535-52-78</a>
+      <a href="https://t.me/shafranov_ex" target="_blank" rel="noopener">
+        Telegram ↗
+      </a>
+      <a href="https://vk.ru/shafranov_kirill" target="_blank" rel="noopener">
+        ВКонтакте ↗
+      </a>
+    </div>
+  </div>
+</section>

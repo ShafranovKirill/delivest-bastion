@@ -14,7 +14,6 @@ defmodule BastionWeb.InstanceLive.Show do
     Fleet,
     FranchiseOverview,
     Health,
-    Images,
     Instances,
     Maintenance,
     Metrics,
@@ -32,6 +31,7 @@ defmodule BastionWeb.InstanceLive.Show do
   }
 
   alias BastionWeb.Presence
+  alias BastionWeb.InstanceLive.EnvironmentPanelState
 
   @tick :timer.seconds(15)
   @tabs [
@@ -69,15 +69,13 @@ defmodule BastionWeb.InstanceLive.Show do
          |> assign(
            page_title: instance.name,
            logs_form: to_form(%{"service" => "", "tail" => "200"}),
-           env_form: to_form(%{"content" => ""}),
-           env_request: nil,
-           env_loaded?: false,
-           env_open?: false,
+           environment: EnvironmentPanelState.new(),
            maintenance_form: to_form(%{"minutes" => "30"}),
            release_form: to_form(%{}, as: :release),
            rename_form: to_form(%{"name" => instance.name}, as: :instance),
            dump_form: to_form(%{}),
            detail: nil,
+           selected_operation: nil,
            delete_form: to_form(%{"confirm_instance_id" => ""}, as: :delete),
            restore_check_form: to_form(%{"evidence" => ""}, as: :restore_check),
            agent_release_form: to_form(%{}, as: :agent_release),
@@ -120,11 +118,7 @@ defmodule BastionWeb.InstanceLive.Show do
         assign(socket,
           revealed_password: nil,
           editing_client?: false,
-          detail: nil,
-          env_loaded?: false,
-          env_open?: false,
-          env_request: nil,
-          env_form: to_form(%{"content" => ""})
+          detail: nil
         )
       else
         socket
@@ -151,7 +145,7 @@ defmodule BastionWeb.InstanceLive.Show do
         socket
       end
 
-    {:noreply, load_metrics(socket)}
+    {:noreply, socket |> load_detail() |> load_metrics()}
   end
 
   defp tabs_for(%{transport: "node"}), do: @node_tabs
@@ -168,11 +162,11 @@ defmodule BastionWeb.InstanceLive.Show do
 
   @impl true
   def handle_event("open_technical_detail", %{"id" => id}, socket) do
-    {:noreply, assign(socket, :detail, id)}
+    {:noreply, socket |> assign(:detail, id) |> load_detail()}
   end
 
   def handle_event("close_technical_detail", _, socket) do
-    socket = assign(socket, :detail, nil)
+    socket = assign(socket, detail: nil, selected_operation: nil)
 
     socket =
       if socket.assigns.tab == "history" and socket.assigns.journal_result? do
@@ -190,7 +184,7 @@ defmodule BastionWeb.InstanceLive.Show do
   end
 
   def handle_event("close_env", _, socket),
-    do: {:noreply, assign(socket, :env_open?, false)}
+    do: {:noreply, update(socket, :environment, &EnvironmentPanelState.close/1)}
 
   def handle_event("mobile_registry_reconcile", _params, socket) do
     case Nodes.request_mobile_registry(socket.assigns.instance.id) do
@@ -550,14 +544,16 @@ defmodule BastionWeb.InstanceLive.Show do
     {:noreply, load_backups(socket)}
   end
 
-  def handle_event("env_load", _params, %{assigns: %{env_loaded?: true}} = socket),
-    do: {:noreply, assign(socket, :env_open?, true)}
+  def handle_event("env_load", _params, %{assigns: %{environment: %{loaded?: true}}} = socket),
+    do: {:noreply, update(socket, :environment, &EnvironmentPanelState.open/1)}
 
   def handle_event("env_load", _params, socket), do: handle_event("env_reload", %{}, socket)
 
   def handle_event("env_reload", _params, socket) do
     {:noreply,
-     send_command(socket, "env_read", %{}, &assign(&1, env_request: &2.id, env_open?: true))}
+     send_command(socket, "env_read", %{}, fn socket, command ->
+       update(socket, :environment, &EnvironmentPanelState.request(&1, command.id))
+     end)}
   end
 
   def handle_event(
@@ -565,21 +561,16 @@ defmodule BastionWeb.InstanceLive.Show do
         %{"env_open" => "true", "content" => content},
         %{assigns: %{tab: "settings", instance: %{transport: "agent"}}} = socket
       ) do
-    {:noreply,
-     assign(socket,
-       env_form: to_form(%{"content" => content}),
-       env_loaded?: true,
-       env_open?: true
-     )}
+    {:noreply, update(socket, :environment, &EnvironmentPanelState.recover(&1, content))}
   end
 
   def handle_event("recover_env", _, socket), do: {:noreply, socket}
 
   def handle_event("env_change", %{"content" => content}, socket),
-    do: {:noreply, assign(socket, env_form: to_form(%{"content" => content}))}
+    do: {:noreply, update(socket, :environment, &EnvironmentPanelState.change(&1, content))}
 
   def handle_event("env_save", %{"content" => content}, socket) do
-    socket = assign(socket, env_form: to_form(%{"content" => content}))
+    socket = update(socket, :environment, &EnvironmentPanelState.change(&1, content))
 
     {:noreply,
      send_command(socket, "env_write", %{"content" => content}, fn socket, _command ->
@@ -783,14 +774,18 @@ defmodule BastionWeb.InstanceLive.Show do
         %{assigns: %{instance: %{id: id}}} = socket
       ) do
     socket =
-      if command.id == socket.assigns.env_request and command.status == "error",
-        do: socket |> assign(env_request: nil) |> put_flash(:error, "Не удалось загрузить .env"),
+      if command.id == socket.assigns.environment.request_id and command.status == "error",
+        do:
+          socket
+          |> update(:environment, &EnvironmentPanelState.failed/1)
+          |> put_flash(:error, "Не удалось загрузить .env"),
         else: socket
 
     {:noreply,
      socket
      |> load_commands()
-     |> assign(last_update_command: Instances.last_update_command(id))}
+     |> assign(last_update_command: Instances.last_update_command(id))
+     |> load_detail()}
   end
 
   def handle_info({:backup_updated, _backup}, socket), do: {:noreply, load_backups(socket)}
@@ -803,13 +798,11 @@ defmodule BastionWeb.InstanceLive.Show do
       ),
       do: {:noreply, reload(socket)}
 
-  def handle_info({:env_loaded, %{id: id}, content}, %{assigns: %{env_request: id}} = socket) do
-    {:noreply,
-     assign(socket,
-       env_form: to_form(%{"content" => content}),
-       env_request: nil,
-       env_loaded?: true
-     )}
+  def handle_info(
+        {:env_loaded, %{id: id}, content},
+        %{assigns: %{environment: %{request_id: id}}} = socket
+      ) do
+    {:noreply, update(socket, :environment, &EnvironmentPanelState.loaded(&1, content))}
   end
 
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, socket),
@@ -861,8 +854,23 @@ defmodule BastionWeb.InstanceLive.Show do
   defp reload(socket) do
     case Instances.get_instance(socket.assigns.instance.id) do
       nil -> push_navigate(socket, to: ~p"/instances")
-      instance -> assign_instance(socket, instance)
+      instance -> socket |> assign_instance(instance) |> load_detail()
     end
+  end
+
+  defp load_detail(%{assigns: %{detail: nil}} = socket),
+    do: assign(socket, :selected_operation, nil)
+
+  defp load_detail(socket) do
+    %{instance: instance, detail: id} = socket.assigns
+
+    operation =
+      case instance.transport do
+        "node" -> Nodes.find_operation_for_instance(instance.id, id)
+        _ -> Instances.get_command(instance.id, id)
+      end
+
+    assign(socket, :selected_operation, operation)
   end
 
   defp assign_instance(socket, instance) do
@@ -927,27 +935,13 @@ defmodule BastionWeb.InstanceLive.Show do
 
   defp since_label(_), do: nil
 
-  defp snapshot_point(snapshot) do
-    case DateTime.from_iso8601(snapshot.release_compatibility["captured_at"] || "") do
-      {:ok, at, _offset} -> datetime(at)
-      _ -> datetime(snapshot.finished_at)
-    end
-  end
-
   defp gigabytes(kb), do: :erlang.float_to_binary(kb / 1_048_576, decimals: 1) <> " ГБ"
 
-  defp backups_supported?(instance), do: Backups.supported?(instance)
-  defp snapshots_supported?(instance), do: Snapshots.supported?(instance)
   defp snapshot_error(:busy), do: "уже выполняется другая операция"
   defp snapshot_error(:offline), do: "агент не на связи"
   defp snapshot_error(:unsupported), do: "агент не поддерживает полный слепок"
   defp snapshot_error(:storage_unavailable), do: "хранилище не настроено"
   defp snapshot_error(reason), do: inspect(reason)
-  defp snapshot_stale?(nil), do: false
-
-  defp snapshot_stale?(snapshot),
-    do: DateTime.diff(DateTime.utc_now(), snapshot.finished_at) > 86_400
-
   defp format_size(nil), do: "—"
   defp format_size(bytes) when bytes < 1_048_576, do: "#{max(div(bytes, 1024), 1)} КБ"
   defp format_size(bytes), do: :erlang.float_to_binary(bytes / 1_048_576, decimals: 1) <> " МБ"
@@ -958,17 +952,8 @@ defmodule BastionWeb.InstanceLive.Show do
   defp containers(%{status: %{"containers" => containers}}), do: containers
   defp containers(_instance), do: []
 
-  defp start_needed?(%{stopped_at: stopped_at} = instance) do
-    not is_nil(stopped_at) or
-      Enum.any?(containers(instance), fn container ->
-        container["service"] in ["server", "client"] and container["state"] != "running"
-      end)
-  end
-
   defp services(instance),
     do: instance |> containers() |> Enum.map(& &1["service"]) |> Enum.filter(&is_binary/1)
-
-  defp env_supported?(instance), do: "env_write" in instance.actions
 
   defp agent_revision(%{status: %{"agent" => %{"version" => version}}}) when is_binary(version),
     do: version
@@ -985,18 +970,6 @@ defmodule BastionWeb.InstanceLive.Show do
   defp release_error(:agent_upgrade_required), do: "Сначала обновите агент"
   defp release_error(:invalid_version), do: "Неверный формат версии"
   defp release_error(_), do: "Не удалось получить опубликованный релиз"
-
-  defp confirmed_release(%{status: %{"rollback" => %{"current" => current}}})
-       when is_map(current),
-       do: current
-
-  defp confirmed_release(_), do: %{}
-
-  defp last_attempt(%{status: %{"rollback" => %{"attempt" => attempt}}})
-       when is_map(attempt),
-       do: attempt
-
-  defp last_attempt(_), do: %{}
 
   defp app_stats?(%{status: %{} = status}),
     do: is_map(status["orders"]) or is_map(status["errors"]) or is_map(status["database"])
@@ -1018,12 +991,6 @@ defmodule BastionWeb.InstanceLive.Show do
 
   defp free_disk(_instance), do: "—"
 
-  defp missing_env(%{status: %{"env" => %{"missing" => missing}}}) when is_list(missing),
-    do: missing
-
-  defp missing_env(_instance), do: []
-
-  # app_logs keeps UTC without an offset.
   defp error_time(at) when is_binary(at) do
     case NaiveDateTime.from_iso8601(at) do
       {:ok, at} ->
@@ -1050,10 +1017,6 @@ defmodule BastionWeb.InstanceLive.Show do
       length(CrmAlerts.problems(instance)) + length(health.problems) +
         map_size(instance.load_alerts) + map_size(instance.site_alerts) +
         length(latest_errors(instance))
-
-  defp upload_error(:too_large), do: "файл больше 5 ГБ"
-  defp upload_error(:too_many_files), do: "можно только один файл"
-  defp upload_error(error), do: to_string(error)
 
   defp operation_time(nil), do: nil
 
@@ -1116,7 +1079,7 @@ defmodule BastionWeb.InstanceLive.Show do
       section_path={list_path(@search)}
     >
       <.action_confirmation />
-      <% detail = Enum.find(@commands ++ @node_operations, &(&1.id == @detail)) %>
+      <% detail = @selected_operation %>
       <.infrastructure_dialog
         :if={detail}
         id={"technical-detail-#{@detail}"}
@@ -1226,555 +1189,7 @@ defmodule BastionWeb.InstanceLive.Show do
         >{label}</.link>
       </nav>
 
-      <section
-        :if={@instance.transport == "node" and @tab in ~w(updates backups settings placement history)}
-        id={"tab-#{@tab}-panel"}
-        class="bs-infra-card bs-infra-section space-y-4"
-      >
-        <div :if={@tab == "placement"} class="flex flex-wrap items-center justify-between gap-3">
-          <h2 class="font-semibold">Управление через Delivest Node</h2>
-          <.link
-            :if={@node_placement}
-            navigate={~p"/nodes/#{@node_placement.node_id}"}
-            class="bs-link text-sm"
-          >{@node_placement && @node_placement.node.name}</.link>
-        </div>
-        <p :if={@tab == "placement" && @node_placement} class="text-sm bs-infra-muted">
-          Compose-проект {@node_placement.project_name} · 127.0.0.1:{@node_placement.gateway_port} · Фактически {@node_placement.observed_state ||
-            "нет данных"} · Цель {@instance.desired_state || "не задана"}
-        </p>
-        <div :if={@tab == "updates"} class="space-y-3">
-          <div class="bs-infra-toolbar">
-            <h2 class="font-semibold">Обновление Delivest</h2>
-            <div class="flex flex-wrap gap-2">
-              <button
-                id="managed-refresh-release"
-                type="button"
-                class="bs-button bs-button-outline"
-                phx-click="refresh_latest"
-                disabled={@managed_release_state == :loading}
-              >
-                Проверить обновления
-              </button>
-              <a
-                :if={@managed_latest}
-                href={"https://github.com/ShafranovKirill/delivest/releases/tag/v#{@managed_latest.version}"}
-                class="bs-button bs-button-outline"
-                target="_blank"
-                rel="noopener noreferrer"
-              >Что изменилось</a>
-            </div>
-          </div>
-          <dl class="bs-infra-facts">
-            <div>
-              <dt>Установлен</dt><dd>
-                {(@node_placement && @node_placement.observed_release) || "Нет данных"}
-              </dd>
-            </div>
-            <div>
-              <dt>Опубликован</dt><dd>
-                {(@managed_latest && @managed_latest.version) || "Нет данных"}
-              </dd>
-            </div>
-          </dl>
-          <p :if={@managed_release_state == :loading} class="bs-infra-muted text-sm" role="status">
-            Проверяем каталог релизов…
-          </p>
-          <p :if={@managed_release_state == :error} class="bs-danger text-sm" role="alert">
-            Каталог релизов недоступен. Повторите проверку.
-          </p>
-          <% update = Enum.find(@node_operations, &(&1.action == "instance_update")) %>
-          <div :if={update} id="managed-update-result" class="bs-infra-callout bs-infra-toolbar">
-            <div class="flex flex-wrap items-center gap-2">
-              <.command_status status={update.status} />
-              <span class="text-sm">{update.result["reason"] || update.result["message"] ||
-                operation_stage(update)}</span>
-            </div>
-            <.technical_detail_button record={update} label="Результат" />
-          </div>
-        </div>
-        <div
-          :if={@tab == "settings"}
-          id="mobile-registry-card"
-          class="bs-infra-card bs-infra-section space-y-3"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="font-semibold">Мобильные приложения</h3>
-            <button
-              id="mobile-registry-reconcile"
-              type="button"
-              class="bs-button bs-button-outline"
-              phx-click="mobile_registry_reconcile"
-            >Сверить</button>
-          </div>
-          <p id="mobile-registry-status" class="text-sm bs-infra-muted">
-            {mobile_registry_status(MobileRegistry.status(@mobile_registry, @node_placement))}
-          </p>
-          <p
-            :if={@mobile_registry && @mobile_registry.received_at}
-            class="text-xs bs-infra-muted"
-          >
-            Ревизия {@mobile_registry.registry_revision} · получено {datetime(
-              @mobile_registry.received_at
-            )} · наблюдалось {datetime(@mobile_registry.observed_at)}
-          </p>
-          <p
-            :if={
-              @mobile_registry && @mobile_registry.received_at && @mobile_registry.applications == []
-            }
-            id="mobile-registry-empty"
-            class="text-sm"
-          >
-            Регистраций нет
-          </p>
-          <div
-            :for={app <- (@mobile_registry && @mobile_registry.applications) || []}
-            id={"mobile-app-#{app["app_id"]}"}
-            class="border-t border-[var(--bs-border)] pt-3 text-sm space-y-1"
-          >
-            <p class="font-medium">{app["brand"]} · Android · {app["environment"]}</p>
-            <p class="font-mono text-xs">{app["app_id"]} · {app["application_id"]}</p>
-            <p>API: {app["api_domain"]} · контракт v{app["api_contract_version"]}</p>
-            <p>Подтверждённая публикация: {app["published_version"] || "нет данных"}</p>
-            <a
-              :if={app["rustore_url"]}
-              href={app["rustore_url"]}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="bs-link"
-            >RuStore</a>
-          </div>
-        </div>
-        <div :if={@node_placement && @tab in ~w(placement updates)} class="flex flex-wrap gap-2">
-          <.link
-            :if={@tab == "placement"}
-            id="move-franchise"
-            navigate={
-              ~p"/instances/#{@instance.id}/move?#{if @search == "", do: %{}, else: %{q: @search}}"
-            }
-            class="bs-button bs-button-outline"
-          >Перенести</.link>
-          <button
-            :if={
-              @tab == "updates" && @managed_latest &&
-                @managed_latest.version != @node_placement.observed_release
-            }
-            id="managed-update"
-            type="button"
-            class="bs-button bs-button-primary"
-            phx-click="managed_update"
-            phx-value-version={@managed_latest && @managed_latest.version}
-            data-action-confirm={"Обновить #{@instance.name} до v#{@managed_latest.version}?"}
-          >Обновить Delivest</button>
-          <.infrastructure_menu
-            :if={@tab == "placement"}
-            id="managed-placement-menu"
-            label="Действия с размещением"
-          >
-            <button
-              :for={
-                {action, label} <- [
-                  {"status", "Проверить состояние"},
-                  {"diagnostics", "Запустить диагностику"},
-                  {"start", "Запустить"},
-                  {"stop", "Остановить"}
-                ]
-              }
-              type="button"
-              class="bs-menu-item"
-              phx-click="managed_command"
-              phx-value-action={action}
-              data-action-confirm={
-                if action == "stop", do: "Остановить франшизу? Витрина станет недоступна."
-              }
-            >{label}</button>
-            <button type="button" class="bs-menu-item bs-danger" data-open-dialog="managed-delete">Удалить установку</button>
-          </.infrastructure_menu>
-        </div>
-        <div
-          :if={@tab == "backups"}
-          id="managed-backups"
-          class="bs-infra-card bs-infra-section space-y-2 text-sm"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="font-semibold">Полная резервная копия</h3>
-            <button
-              id="managed-snapshot-now"
-              type="button"
-              class="bs-button bs-button-outline"
-              phx-click="managed_snapshot"
-              disabled={@managed_snapshot_current && @managed_snapshot_current.status == "pending"}
-              data-action-confirm="Создать полную копию? Выбранная франшиза остановится на время копирования."
-            >Создать копию</button>
-          </div>
-          <p :if={@managed_snapshot_current && @managed_snapshot_current.status == "pending"}>
-            Копирование выполняется.
-          </p>
-          <p
-            :if={@managed_snapshot_current && @managed_snapshot_current.status == "error"}
-            class="bs-danger"
-          >
-            Последняя попытка завершилась ошибкой: {@managed_snapshot_current.error}
-          </p>
-          <p :if={@managed_snapshot_latest}>
-            Последняя копия: {snapshot_point(@managed_snapshot_latest)} · {format_size(
-              @managed_snapshot_latest.size
-            )} · целостность архива проверена · {if @managed_snapshot_latest.restore_checked_at,
-              do: "восстановление проверено",
-              else: "восстановление не проверено"}
-          </p>
-          <p
-            :if={@managed_last_drill}
-            id="managed-recovery-drill"
-          >
-            Автоматическая проверка PostgreSQL и тома медиа · {datetime(@managed_last_drill.drill_at)} · {if @managed_last_drill.drill_status ==
-                                                                                                               "ok",
-                                                                                                             do:
-                                                                                                               "Пройдена",
-                                                                                                             else:
-                                                                                                               @managed_last_drill.drill_result[
-                                                                                                                 "reason"
-                                                                                                               ]}
-          </p>
-          <div :if={@managed_snapshot_restore_checked} id="managed-restore-point">
-            <p>
-              Последняя подтверждённая точка восстановления: {snapshot_point(
-                @managed_snapshot_restore_checked
-              )}
-            </p>
-            <.link
-              :if={
-                !@managed_snapshot_latest ||
-                  @managed_snapshot_latest.id != @managed_snapshot_restore_checked.id
-              }
-              href={~p"/backups/snapshots/#{@managed_snapshot_restore_checked.id}/download"}
-              class="bs-link"
-            >Скачать проверенную копию</.link>
-            <code class="block break-all">SHA-256 {@managed_snapshot_restore_checked.checksum}</code>
-          </div>
-          <.link
-            :if={@managed_snapshot_latest}
-            id="managed-snapshot-download"
-            href={~p"/backups/snapshots/#{@managed_snapshot_latest.id}/download"}
-            class="bs-button bs-button-outline"
-          >
-            Скачать копию
-          </.link>
-          <code
-            :if={@managed_snapshot_latest && !@managed_snapshot_latest.restore_checked_at}
-            class="block break-all"
-          >SHA-256 {@managed_snapshot_latest.checksum}</code>
-          <p :if={!@managed_snapshot_latest}>Пригодной копии пока нет.</p>
-          <p
-            :if={@managed_snapshot_latest && @managed_snapshot_latest.error}
-            class="bs-status-warning"
-          >
-            {@managed_snapshot_latest.error}
-          </p>
-          <button
-            :if={
-              @managed_snapshot_latest && @managed_snapshot_latest.restore_checked_at &&
-                @managed_snapshot_latest.error
-            }
-            type="button"
-            class="bs-button bs-button-outline"
-            phx-click="managed_retry_prune"
-          >
-            Повторить очистку прежних копий
-          </button>
-          <button
-            :if={@managed_snapshot_latest && !@managed_snapshot_latest.restore_checked_at}
-            id="managed-restore-check-open"
-            type="button"
-            class="bs-button bs-button-outline"
-            data-open-dialog="managed-restore-check"
-          >Отметить проверку восстановления</button>
-          <.infrastructure_dialog
-            :if={@managed_snapshot_latest && !@managed_snapshot_latest.restore_checked_at}
-            id="managed-restore-check"
-            title="Проверка восстановления"
-            return_focus="managed-restore-check-open"
-          >
-            <.form
-              for={@restore_check_form}
-              id="managed-restore-check-form"
-              phx-submit="managed_restore_checked"
-              class="bs-infra-form"
-            >
-              <input type="hidden" name="snapshot_id" value={@managed_snapshot_latest.id} />
-              <.input
-                field={@restore_check_form[:evidence]}
-                label="Протокол изолированного восстановления"
-                required
-                minlength="10"
-              />
-              <button
-                type="submit"
-                class="bs-button bs-button-outline"
-                data-action-key={@managed_snapshot_latest.id}
-                data-action-confirm="Подтвердить фактически выполненное восстановление этой копии? После отметки предыдущая копия может быть удалена по политике хранения."
-              >
-                Подтвердить проверку восстановления
-              </button>
-            </.form>
-          </.infrastructure_dialog>
-          <p
-            :if={@managed_snapshot_latest && snapshot_stale?(@managed_snapshot_latest)}
-            class="bs-status-warning"
-          >
-            Последней копии больше суток.
-          </p>
-        </div>
-        <div
-          :if={@tab == "backups"}
-          id="managed-database-backups"
-          class="bs-infra-card bs-infra-section space-y-2 text-sm"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="font-semibold">Дамп PostgreSQL</h3>
-            <button
-              id="managed-database-backup-now"
-              type="button"
-              class="bs-button bs-button-outline"
-              phx-click="managed_database_backup"
-              disabled={
-                !@node_placement || @node_placement.observed_state != "running" ||
-                  (@managed_database_current &&
-                     @managed_database_current.status in ["pending", "uploaded"])
-              }
-            >Создать дамп</button>
-          </div>
-          <p class="bs-infra-muted">
-            Содержит только базу данных. Для полного восстановления нужна копия с файлами.
-          </p>
-          <p :if={
-            @managed_database_current && @managed_database_current.status in ["pending", "uploaded"]
-          }>
-            Подготавливается дамп PostgreSQL.
-          </p>
-          <p
-            :if={@managed_database_current && @managed_database_current.status == "error"}
-            class="bs-danger"
-          >
-            Последняя попытка завершилась ошибкой: {@managed_database_current.error}
-          </p>
-          <p :if={@managed_database_latest}>
-            Последний дамп: {snapshot_point(@managed_database_latest)} · {format_size(
-              @managed_database_latest.size
-            )}
-          </p>
-          <.link
-            :if={@managed_database_latest}
-            href={~p"/backups/snapshots/#{@managed_database_latest.id}/download"}
-            class="bs-button bs-button-outline"
-          >Скачать дамп</.link>
-        </div>
-        <% diagnostics =
-          if @tab == "placement", do: Enum.find(@node_operations, &(&1.action == "diagnostics")) %>
-        <div
-          :if={diagnostics}
-          id="managed-diagnostics"
-          class="bs-infra-card bs-infra-section text-sm"
-        >
-          <div class="bs-infra-toolbar">
-            <div class="flex flex-wrap items-center gap-2">
-              Диагностика <.command_status status={diagnostics.status} />
-            </div>
-            <.technical_detail_button record={diagnostics} label="Результат" />
-          </div>
-        </div>
-        <div
-          :if={@tab == "placement"}
-          id="managed-creation"
-          class="bs-infra-card bs-infra-section text-sm space-y-2"
-        >
-          <% creation = Enum.find(@node_operations, &(&1.action == "instance_create")) %>
-          <p>
-            Релиз: {@instance.desired_release || "не выбран"}. Создание: {case creation do
-              nil -> "не начато"
-              %{progress: %{"stage" => "cancelled"}} -> "отменена"
-              op -> op.progress["stage"] || op.status
-            end}.
-          </p>
-          <p
-            :if={creation && creation.status == "error" && is_binary(creation.result["reason"])}
-            class="bs-danger break-words"
-          >
-            {creation.result["reason"]}
-          </p>
-          <div class="flex flex-wrap gap-2">
-            <button
-              :if={creation && creation.progress["stage"] != "cancelled"}
-              id="managed-retry-create"
-              class="bs-button bs-button-outline"
-              phx-click="managed_retry_create"
-            >Повторить создание</button>
-            <button
-              :if={
-                creation && creation.status == "waiting_external" &&
-                  creation.progress["stage"] in ~w(waiting_dns dns_error)
-              }
-              id="managed-cancel-create"
-              class="bs-button bs-button-outline"
-              phx-click="managed_cancel_create"
-              data-action-confirm="Отменить заявку до отправки команды агенту? Франшиза, размещение и DNS-записи останутся."
-            >Отменить заявку</button>
-            <button
-              :if={
-                creation && creation.status == "error" && creation.progress["stage"] != "cancelled"
-              }
-              id="managed-cleanup"
-              class="bs-button bs-button-outline"
-              phx-click="managed_cleanup"
-              data-action-confirm="Очистить только неудачную установку? Данные остаются на ноде."
-            >Очистить неудачную</button>
-          </div>
-        </div>
-        <div
-          :if={@tab == "settings"}
-          id="managed-domains"
-          class="bs-infra-card bs-infra-section space-y-3"
-        >
-          <h3 class="font-semibold">Адреса</h3>
-          <div :if={rollback = Enum.find(@node_operations, &(&1.action == "domain_rollback"))}>
-            <p :if={rollback.status in ~w(error unknown)} class="text-sm bs-status-warning">
-              Откат адреса не завершён: {rollback.status}. Старый адрес остаётся основным в Bastion.
-            </p>
-            <button
-              :if={rollback.status in ~w(error unknown)}
-              id="managed-retry-rollback"
-              class="bs-button bs-button-outline"
-              phx-click="managed_retry_rollback"
-            >Повторить откат</button>
-          </div>
-          <p class="text-sm bs-infra-muted">
-            Добавьте новый домен в разделе «Домены», затем подготовьте его при работающем сайте. После проверки HTTPS откройте адрес в браузере и подтвердите проверку.
-          </p>
-          <.link navigate={~p"/domains"} class="bs-link text-sm">Реестр доменов</.link>
-          <div
-            :for={binding <- @domain_bindings}
-            id={"binding-#{binding.id}"}
-            class="flex flex-wrap items-center gap-2 text-sm bs-infra-card p-3"
-          >
-            <span>{binding.purpose}: {binding.domain.hostname}</span>
-            <.domain_badge state={binding.state} />
-            <span :if={binding.primary} class="bs-infra-muted">Основной</span>
-            <button
-              id={"managed-release-#{binding.id}"}
-              type="button"
-              class="bs-button bs-button-outline"
-              phx-click="managed_release_domain"
-              phx-value-binding-id={binding.id}
-              data-action-confirm="Освободить этот адрес? Витрина может перестать открываться."
-            >Освободить</button>
-            <button
-              :if={binding.state in ~w(reserved waiting_dns error)}
-              class="bs-button bs-button-outline"
-              phx-click="managed_prepare_domain"
-              phx-value-binding-id={binding.id}
-            >Подготовить</button>
-            <button
-              :if={binding.purpose == "site" and binding.state == "connected" and !binding.primary}
-              class="bs-button bs-button-outline"
-              phx-click="managed_confirm_browser"
-              phx-value-binding-id={binding.id}
-              data-action-confirm="Вы открыли новый адрес в браузере и проверили витрину, вход и корзину?"
-            >Подтвердить браузер</button>
-            <button
-              :if={
-                binding.purpose == "site" and binding.state == "connected" and !binding.primary and
-                  binding.observed_records["browser_verification"]
-              }
-              class="bs-button bs-button-primary"
-              data-action-confirm={"Сделать #{binding.domain.hostname} основным адресом франшизы?"}
-              phx-click="managed_activate_domain"
-              phx-value-binding-id={binding.id}
-            >Сделать основным</button>
-          </div>
-        </div>
-        <.infrastructure_dialog
-          :if={@tab == "placement" && @node_placement}
-          id="managed-delete"
-          title="Удалить установку"
-          return_focus="managed-placement-menu"
-        >
-          <p>
-            Сначала остановите франшизу и освободите все адреса выше. После подтверждения нода удалит её контейнеры, тома, локальные файлы и маршруты. Внешние резервные копии сохраняются.
-          </p>
-          <p>ID франшизы: <code>{@instance.id}</code></p>
-          <.form
-            for={@delete_form}
-            id="managed-delete-form"
-            phx-submit="managed_delete"
-            class="bs-infra-form"
-          >
-            <.input
-              field={@delete_form[:confirm_instance_id]}
-              label="Введите ID франшизы"
-            />
-            <button
-              type="submit"
-              class="bs-button bs-button-danger"
-              disabled={
-                @domain_bindings != [] || @instance.desired_state != "stopped" ||
-                  @node_placement.observed_state != "stopped"
-              }
-              data-action-confirm="Удалить данные только этой франшизы с ноды?"
-            >
-              Удалить установку
-            </button>
-          </.form>
-        </.infrastructure_dialog>
-        <div :if={@tab == "settings"} class="bs-infra-toolbar">
-          <span class="text-sm">Название франшизы</span>
-          <button
-            id="rename-managed-open"
-            type="button"
-            class="bs-button bs-button-outline"
-            data-open-dialog="rename-managed-dialog"
-          >
-            Переименовать
-          </button>
-        </div>
-        <.infrastructure_dialog
-          :if={@tab == "settings"}
-          id="rename-managed-dialog"
-          title="Название франшизы"
-          return_focus="rename-managed-open"
-        >
-          <.form
-            for={@rename_form}
-            id="rename-managed-form"
-            phx-change="change_managed_name"
-            phx-submit="rename_managed"
-            class="bs-infra-form"
-          >
-            <.input field={@rename_form[:name]} label="Название франшизы" required />
-            <div class="bs-infra-actions">
-              <button type="button" class="bs-button bs-button-outline" data-close-dialog>Отмена</button>
-              <button type="submit" class="bs-button bs-button-primary">Сохранить</button>
-            </div>
-          </.form>
-        </.infrastructure_dialog>
-        <h2 :if={@tab == "history"} class="font-semibold">История операций</h2>
-        <p :if={@tab == "history" && @node_operations == []} class="bs-infra-muted text-sm">
-          Операций пока нет
-        </p>
-        <ul :if={@tab == "history" && @node_operations != []} class="bs-technical-list">
-          <li :for={operation <- @node_operations} class="bs-infra-toolbar">
-            <div class="min-w-0 space-y-1">
-              <p class="font-medium text-sm">{technical_action(operation.action)}</p>
-              <p class="bs-infra-muted text-xs">
-                {datetime(operation.inserted_at)} · {operation.requested_by}
-              </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <.command_status status={operation.status} />
-              <.technical_detail_button record={operation} label="Подробности" />
-            </div>
-          </li>
-        </ul>
-      </section>
+      <BastionWeb.InstanceLive.ManagedPanel.render context={assigns} />
 
       <div
         :if={@instance.transport != "node" and Maintenance.active?(@instance)}
@@ -1950,130 +1365,7 @@ defmodule BastionWeb.InstanceLive.Show do
           </div>
         </section>
       </section>
-      <section
-        :if={@tab == "updates" and @instance.transport != "node"}
-        id="tab-updates-panel"
-        class="space-y-3"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-4">
-          <.site_version instance={@instance} />
-          <div id="instance-actions" class="space-y-2">
-            <div id="latest-release" class="text-sm">
-              Последняя стабильная:
-              <strong>{if @latest_release, do: @latest_release.version, else: "—"}</strong>
-              <a
-                :if={@latest_release}
-                href={"https://github.com/ShafranovKirill/delivest/releases/tag/v#{@latest_release.version}"}
-                target="_blank"
-                rel="noopener noreferrer"
-                class="bs-link ml-2 underline"
-              >Что изменилось</a>
-              <span :if={@latest_loading?} class="bs-spinner"></span>
-              <button
-                :if={@latest_error?}
-                id="refresh-latest"
-                type="button"
-                class="bs-button bs-link"
-                phx-click="refresh_latest"
-              >Повторить проверку</button>
-              <p :if={@latest_error?} class="bs-status-warning">
-                Не удалось проверить релизы GitHub.
-              </p>
-            </div>
-            <.form for={@release_form} id="release-form" phx-submit="install_release">
-              <button
-                id="instance-update"
-                type="submit"
-                class="bs-button bs-button-primary"
-                disabled={
-                  is_nil(@latest_release) || @latest_loading? ||
-                    !Releases.newer?(
-                      @latest_release.version,
-                      confirmed_release(@instance)["version"]
-                    ) ||
-                    !@instance.online || busy?(@commands) ||
-                    "release_manifest_v1" not in @instance.capabilities
-                }
-                data-action-confirm={
-                  @latest_release && "Обновить сайт до v#{@latest_release.version}?"
-                }
-              >
-                <.icon name="refresh-cw" class="size-4" /> {cond do
-                  @latest_release -> "Обновить до #{@latest_release.version}"
-                  @latest_error? -> "Обновление недоступно"
-                  true -> "Проверяем версию"
-                end}
-              </button>
-            </.form>
-            <p
-              :if={
-                @latest_release &&
-                  !Releases.newer?(
-                    @latest_release.version,
-                    confirmed_release(@instance)["version"]
-                  )
-              }
-              id="release-current"
-              class="text-sm bs-status-success"
-            >
-              {if @latest_release.version == confirmed_release(@instance)["version"],
-                do: "Установлена актуальная версия.",
-                else: "Установленная версия новее последней стабильной."}
-            </p>
-            <p
-              :if={"release_manifest_v1" not in @instance.capabilities}
-              id="agent-upgrade-required"
-              class="text-sm bs-status-warning"
-            >
-              Сначала обновите агент для установки выбранной версии.
-            </p>
-          </div>
-        </div>
-        <button
-          id="release-details-open"
-          type="button"
-          class="bs-button bs-button-outline"
-          data-open-dialog="release-details"
-        >
-          Подробности версии
-        </button>
-        <.infrastructure_dialog
-          id="release-details"
-          title="Подробности версии"
-          return_focus="release-details-open"
-          variant="sheet"
-        >
-          <div id="release-state" class="bs-sheet-section text-sm space-y-2">
-            <p>
-              Подтверждённая версия сайта:
-              <strong>{confirmed_release(@instance)["version"] || "—"}</strong>
-            </p>
-            <p>
-              Digest server:
-              <code>{get_in(confirmed_release(@instance), ["digest", "server"]) || "—"}</code>
-            </p>
-            <p>
-              Digest client:
-              <code>{get_in(confirmed_release(@instance), ["digest", "client"]) || "—"}</code>
-            </p>
-            <p>
-              Агент: {get_in(@instance.status || %{}, ["agent", "version"]) ||
-                @instance.agent_version || "—"} · digest
-              <code>{get_in(@instance.status || %{}, ["agent", "digest"]) || "—"}</code>
-            </p>
-            <p :if={last_attempt(@instance) != %{}}>
-              Последняя попытка: {last_attempt(@instance)["version"] || "—"} · {last_attempt(
-                @instance
-              )[
-                "status"
-              ] || "выполняется"} · {last_attempt(@instance)["error"]}
-            </p>
-            <p :if={@last_update_command} id="last-update-command">
-              Цель {get_in(@last_update_command.args, ["release", "version"]) || "—"} · команда {@last_update_command.id} · {@last_update_command.status} · {@last_update_command.output}
-            </p>
-          </div>
-        </.infrastructure_dialog>
-      </section>
+      <BastionWeb.InstanceLive.AgentUpdatesPanel.render context={assigns} />
       <section :if={@tab == "state"} id="tab-state-panel" class="space-y-3">
         <section class="bs-infra-card bs-infra-section space-y-2" id="franchise-checks">
           <h2 class="font-semibold">Внешние проверки</h2>
@@ -2272,257 +1564,7 @@ defmodule BastionWeb.InstanceLive.Show do
           </div>
         </section>
       </section>
-      <section
-        :if={@tab == "backups" and @instance.transport != "node"}
-        id="tab-backups-panel"
-        class="space-y-3"
-      >
-        <section id="full-snapshot" class="bs-infra-card">
-          <div class="bs-infra-section gap-3">
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 class="font-bold">Полный слепок франшизы</h2>
-                <p class="text-xs bs-infra-muted">
-                  База и все файлы. Создаётся ежедневно в 00:30 UTC (03:30 МСК); во время создания сайт останавливается.
-                  Хранится последняя проверенная копия. Архив содержит приватные файлы и ключи интеграций.
-                </p>
-              </div>
-              <button
-                id="snapshot-now"
-                type="button"
-                class="bs-button bs-button-outline"
-                phx-click="full_snapshot"
-                disabled={
-                  !@instance.online || busy?(@commands) || !snapshots_supported?(@instance) ||
-                    (@snapshot_current && @snapshot_current.status == "pending")
-                }
-                data-action-confirm="Создать полный слепок сейчас? На время копирования сайт будет остановлен."
-              >
-                Создать сейчас
-              </button>
-            </div>
-            <p :if={!snapshots_supported?(@instance)} class="text-sm bs-status-warning">
-              Агент этого экземпляра не поддерживает полный слепок.
-            </p>
-            <p
-              :if={@snapshot_current && @snapshot_current.status == "pending"}
-              id="snapshot-pending"
-              class="text-sm bs-infra-muted"
-            >
-              Новый слепок создаётся. Последний готовый доступен ниже.
-            </p>
-            <p
-              :if={@snapshot_current && @snapshot_current.status == "error"}
-              id="snapshot-error"
-              class="text-sm bs-danger"
-            >
-              Последняя попытка не удалась: {@snapshot_current.error}
-            </p>
-            <p
-              :if={snapshot_stale?(@snapshot_latest)}
-              id="snapshot-stale"
-              class="text-sm bs-status-warning"
-            >
-              Последнему готовому слепку больше суток.
-            </p>
-            <div
-              :if={@snapshot_latest}
-              id="snapshot-latest"
-              class="flex flex-wrap items-center gap-3 text-sm"
-            >
-              <span>Готовый слепок: {datetime(@snapshot_latest.finished_at)}</span>
-              <span>{format_size(@snapshot_latest.size)}</span>
-              <.status_badge label="проверен" tone={:success} />
-              <.link
-                id="snapshot-download"
-                href={~p"/backups/snapshots/#{@snapshot_latest.id}/download"}
-                class="bs-button bs-button-outline"
-              >
-                <.icon name="download" class="size-4" /> Скачать
-              </.link>
-            </div>
-            <p :if={!@snapshot_latest} id="snapshot-empty" class="text-sm bs-infra-muted">
-              Готового слепка пока нет.
-            </p>
-          </div>
-        </section>
-        <section id="backups" class="bs-infra-card">
-          <div class="bs-infra-section gap-3">
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 class="font-bold">Бэкапы базы</h2>
-                <p class="text-xs bs-infra-muted">
-                  Каждый день в 00:00 UTC (03:00 МСК) и перед каждым обновлением, хранятся последние {Backups.keep()}.
-                  Каждый бэкап бастион целиком читает pg_restore, а если настроено внешнее хранилище, кладёт туда копию.
-                  Логи сайта в бэкап не входят.
-                  Восстановить можно из бэкапа этой сети или из своего файла.
-                  При восстановлении сервер ненадолго выключается, а прежняя база остаётся рядом как
-                  &lt;имя базы&gt;_before_restore до следующего восстановления.
-                </p>
-              </div>
-              <button
-                id="backup-now"
-                type="button"
-                class="bs-button bs-button-outline"
-                phx-click="backup"
-                disabled={!@instance.online || busy?(@commands) || !backups_supported?(@instance)}
-              >
-                <.icon name="database" class="size-4" /> Сделать бэкап
-              </button>
-            </div>
-
-            <p :if={!backups_supported?(@instance)} class="text-sm bs-status-warning">
-              Агент этого экземпляра не умеет делать бэкапы, сначала обновите экземпляр.
-            </p>
-
-            <div class="overflow-x-auto">
-              <table id="backup-list" class="bs-infra-table">
-                <thead>
-                  <tr>
-                    <th>Дата</th><th>Размер</th><th>Состояние</th><th>Инициатор</th><th>Действия</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr :for={backup <- @backups} id={"backup-#{backup.id}"}>
-                    <td class="whitespace-nowrap text-xs">{datetime(backup.inserted_at)}</td>
-                    <td data-label="Размер" class="tabular-nums">{format_size(backup.size)}</td>
-                    <td>
-                      <.status_badge :if={backup.status == "ok"} label="готов" tone={:success} />
-                      <.status_badge :if={backup.status == "pending"} label="идёт" tone={:info} />
-                      <.status_badge
-                        :if={backup.status == "error"}
-                        label="ошибка"
-                        tone={:error}
-                      />
-                      <span
-                        :if={backup.verify_status == "ok"}
-                        class="bs-badge"
-                        data-tone="muted"
-                        title="pg_restore прочитал бэкап целиком, данные заказов на месте"
-                      >
-                        проверен
-                      </span>
-                      <span :if={backup.verify_status == "error"} class="bs-badge" data-tone="error">
-                        не читается
-                      </span>
-                      <span
-                        :if={backup.offsite_at}
-                        class="bs-badge"
-                        data-tone="muted"
-                        title="Копия лежит во внешнем хранилище"
-                      >
-                        <.icon name="cloud-upload" class="size-3" /> копия
-                      </span>
-                      <span
-                        :if={backup.error}
-                        class="block text-xs bs-danger whitespace-pre-wrap"
-                      >
-                        {backup.error}
-                      </span>
-                      <span
-                        :if={backup.verify_error || backup.offsite_error}
-                        class="block text-xs bs-danger whitespace-pre-wrap"
-                      >
-                        {backup.verify_error || backup.offsite_error}
-                      </span>
-                    </td>
-                    <td data-label="Инициатор" class="text-xs bs-infra-muted">
-                      {backup.requested_by}
-                    </td>
-                    <td class="bs-infra-row-actions">
-                      <.link
-                        :if={backup.status == "ok"}
-                        href={~p"/backups/#{backup.id}/download"}
-                        class="bs-button"
-                      >
-                        <.icon name="download" class="size-4" /> Скачать
-                      </.link>
-                      <button
-                        :if={backup.status == "ok"}
-                        type="button"
-                        class="bs-button bs-danger"
-                        phx-click="restore"
-                        phx-value-backup_id={backup.id}
-                        disabled={
-                          !@instance.online || busy?(@commands) ||
-                            !backups_supported?(@instance)
-                        }
-                        data-action-confirm={"Восстановить базу #{@instance.name} из бэкапа от #{datetime(backup.inserted_at)}? Всё, что появилось после него, пропадёт из рабочей базы."}
-                      >
-                        Восстановить
-                      </button>
-                    </td>
-                  </tr>
-                  <tr :if={@backups == []}>
-                    <td class="bs-infra-muted">Бэкапов ещё нет</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <button
-              id="restore-file-open"
-              type="button"
-              class="bs-button bs-button-outline"
-              data-open-dialog="restore-file-panel"
-            >
-              Загрузить дамп для восстановления
-            </button>
-            <.infrastructure_dialog
-              id="restore-file-panel"
-              title="Восстановить из файла"
-              return_focus="restore-file-open"
-              variant="sheet"
-            >
-              <.form
-                for={@dump_form}
-                id="restore-file"
-                phx-change="validate_dump"
-                phx-submit="restore_file"
-                class="bs-infra-form"
-              >
-                <span class="text-sm bs-infra-muted">
-                  Восстановить из своего файла: дамп pg_dump -Fc, например скачанный здесь же .dump.
-                </span>
-                <div class="flex flex-wrap items-center gap-2">
-                  <label class="bs-button bs-button-outline bs-file-picker">
-                    Выбрать файл <.live_file_input upload={@uploads.dump} class="sr-only" />
-                  </label>
-                  <button
-                    type="submit"
-                    class="bs-button bs-danger bs-button-outline"
-                    disabled={
-                      @uploads.dump.entries == [] || !@instance.online || busy?(@commands) ||
-                        !backups_supported?(@instance)
-                    }
-                    data-action-confirm={"Заменить базу #{@instance.name} базой из файла? Текущие данные пропадут из рабочей базы."}
-                  >
-                    <.icon name="upload" class="size-4" /> Восстановить из файла
-                  </button>
-                </div>
-                <div :for={entry <- @uploads.dump.entries} class="text-xs space-y-1">
-                  <div class="flex items-center gap-2">
-                    <span class="font-semibold">{entry.client_name}</span>
-                    <span class="bs-infra-muted">{format_size(entry.client_size)}</span>
-                    <progress
-                      aria-label={"Загрузка #{entry.client_name}"}
-                      class="bs-transfer-progress"
-                      value={entry.progress}
-                      max="100"
-                    />
-                  </div>
-                  <p :for={error <- upload_errors(@uploads.dump, entry)} class="bs-danger">
-                    {upload_error(error)}
-                  </p>
-                </div>
-                <p :for={error <- upload_errors(@uploads.dump)} class="bs-danger text-sm">
-                  {upload_error(error)}
-                </p>
-              </.form>
-            </.infrastructure_dialog>
-          </div>
-        </section>
-      </section>
+      <BastionWeb.InstanceLive.SnapshotsPanel.render context={assigns} />
       <section
         :if={@tab == "logs" and @instance.transport != "node"}
         id="tab-logs-panel"
@@ -2714,283 +1756,7 @@ defmodule BastionWeb.InstanceLive.Show do
           </div>
         </section>
       </section>
-      <section
-        :if={@tab == "settings" and @instance.transport != "node"}
-        id="tab-settings-panel"
-        class="space-y-3"
-      >
-        <div class="flex flex-wrap gap-2">
-          <button
-            :if={!Maintenance.active?(@instance)}
-            id="maintenance-open"
-            type="button"
-            class="bs-button bs-button-outline"
-            phx-click="maintenance_toggle"
-            aria-haspopup="dialog"
-          >Обслуживание</button>
-
-          <.infrastructure_dialog
-            :if={@maintenance_open? && !Maintenance.active?(@instance)}
-            id="maintenance-dialog"
-            title="Режим обслуживания"
-            return_focus="maintenance-open"
-            close_event="maintenance_toggle"
-          >
-            <.form
-              :if={@maintenance_open? && !Maintenance.active?(@instance)}
-              for={@maintenance_form}
-              id="maintenance-form"
-              phx-submit="maintenance_start"
-              class="bs-infra-form"
-              data-action-confirm="Включить режим обслуживания? Простои в это время не будут учитываться, но сервис продолжит работать."
-            >
-              <p class="w-full text-xs bs-infra-muted">
-                Сайты продолжат работать. Плановый период исключается из расчёта доступности и завершится автоматически.
-              </p>
-              <.input
-                field={@maintenance_form[:minutes]}
-                type="select"
-                label="Длительность обслуживания"
-                options={[
-                  {"15 минут", "15"},
-                  {"30 минут", "30"},
-                  {"60 минут", "60"},
-                  {"120 минут", "120"}
-                ]}
-              />
-              <button id="maintenance-start" type="submit" class="bs-button bs-button-outline">Включить на выбранное время</button>
-            </.form>
-          </.infrastructure_dialog>
-          <button
-            :if={start_needed?(@instance)}
-            id="instance-start"
-            type="button"
-            class="bs-button bs-button-outline"
-            phx-click="command"
-            phx-value-action="start"
-            disabled={!@instance.online || busy?(@commands)}
-          >
-            Включить
-          </button>
-        </div>
-        <section id="env" class="bs-infra-card">
-          <div class="bs-infra-section gap-3">
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 class="font-bold">Переменные окружения (.env)</h2>
-                <p class="text-xs bs-infra-muted">
-                  После сохранения прежний файл остаётся в .env.bak, а сервисы пересоздаются с новыми значениями.
-                  Свои переменные агент подхватит только после ручного перезапуска.
-                </p>
-              </div>
-              <button
-                id="env-load"
-                type="button"
-                class="bs-button bs-button-outline"
-                phx-click="env_load"
-                disabled={
-                  !@instance.online || busy?(@commands) || !env_supported?(@instance) ||
-                    @env_request
-                }
-              >
-                <span :if={@env_request} class="bs-spinner"></span>
-                <.icon :if={!@env_request} name="download" class="size-4" />
-                {if @env_loaded?, do: "Открыть редактор", else: "Загрузить"}
-              </button>
-            </div>
-            <div
-              :if={missing_env(@instance) != []}
-              id="env-missing"
-              class="bs-infra-callout flex items-start gap-2 py-2 text-sm"
-            >
-              <.icon name="triangle-alert" class="size-5" />
-              <span>
-                В .env нет переменных, которые есть в .env.example новой версии: <span class="font-mono">{Enum.join(missing_env(@instance), ", ")}</span>.
-                Добавьте их, если они нужны этому сайту.
-              </span>
-            </div>
-            <p :if={!env_supported?(@instance)} class="text-sm bs-status-warning">
-              Агент этого экземпляра не умеет работать с .env, сначала обновите экземпляр.
-            </p>
-
-            <.infrastructure_dialog
-              id={if @env_open?, do: "env-editor", else: "env-editor-closed"}
-              title="Переменные окружения (.env)"
-              return_focus="env-load"
-              variant="sheet"
-              close_event={if @env_open?, do: "close_env"}
-            >
-              <p :if={@env_request} class="bs-infra-muted mt-3 text-sm" role="status">
-                Загружаем .env…
-              </p>
-              <button
-                :if={!@env_request}
-                id="env-reload"
-                type="button"
-                class="bs-button bs-button-outline mt-3"
-                phx-click="env_reload"
-                disabled={!@instance.online || busy?(@commands)}
-                data-action-confirm={
-                  if @env_loaded?, do: "Перечитать .env с сервера? Текст в редакторе будет заменён."
-                }
-              >Перечитать с сервера</button>
-              <.form
-                for={if @env_open? && @env_loaded?, do: @env_form, else: to_form(%{"content" => ""})}
-                id="env-form"
-                phx-change="env_change"
-                phx-auto-recover="recover_env"
-                phx-submit="env_save"
-                class="bs-infra-form"
-                hidden={!@env_open? || !@env_loaded? || not is_nil(@env_request)}
-              >
-                <input
-                  type="hidden"
-                  name="env_open"
-                  value={if @env_open? && @env_loaded?, do: "true", else: "false"}
-                />
-                <.input
-                  name="content"
-                  id="content"
-                  value={if @env_open? && @env_loaded?, do: @env_form[:content].value, else: ""}
-                  type="textarea"
-                  label="Содержимое .env"
-                  rows="18"
-                  spellcheck="false"
-                  autocomplete="off"
-                  class="bs-input bs-textarea font-mono text-xs leading-relaxed"
-                />
-                <button
-                  type="submit"
-                  class="bs-button bs-button-primary"
-                  disabled={
-                    !@env_open? || !@env_loaded? || !@instance.online || busy?(@commands) ||
-                      not is_nil(@env_request)
-                  }
-                  data-action-confirm="Сохранить .env и пересоздать сервисы с новыми значениями?"
-                >
-                  <.icon name="check" class="size-4" /> Сохранить и применить
-                </button>
-              </.form>
-            </.infrastructure_dialog>
-          </div>
-        </section>
-
-        <section id="agent" class="bs-infra-card">
-          <div class="bs-infra-section gap-3">
-            <div class="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 class="font-bold">Агент</h2>
-                <p class="text-xs bs-infra-muted">
-                  Версия {@instance.agent_version || "—"} · образ
-                  <span class="font-mono">{agent_revision(@instance)}</span>
-                  <.status_badge
-                    :if={Images.agent_outdated?(@instance)}
-                    label="есть новее"
-                    tone={:info}
-                  />
-                </p>
-                <p class="text-xs bs-infra-muted">
-                  Агент скачает свой новый образ и пересоздаст себя, заодно подхватит новый .env.
-                  Сайт при этом работает, бастион на несколько секунд потеряет связь с агентом.
-                </p>
-              </div>
-              <.form
-                :if={
-                  "agent_update" in @instance.actions and
-                    "release_manifest_v1" in @instance.capabilities
-                }
-                for={@agent_release_form}
-                id="agent-release-form"
-                phx-submit="install_agent_release"
-                class="flex flex-wrap items-end gap-2"
-              >
-                <button
-                  id="agent-update"
-                  type="submit"
-                  class="bs-button bs-button-outline"
-                  disabled={
-                    is_nil(@latest_release) || @latest_loading? ||
-                      !Releases.newer?(
-                        @latest_release.version,
-                        get_in(@instance.status || %{}, ["agent", "version"]) ||
-                          @instance.agent_version
-                      ) ||
-                      !@instance.online || busy?(@commands)
-                  }
-                  data-action-confirm={
-                    @latest_release && "Обновить агента до v#{@latest_release.version}?"
-                  }
-                >
-                  <.icon name="refresh-cw" class="size-4" /> {cond do
-                    @latest_release -> "Обновить агента до #{@latest_release.version}"
-                    @latest_error? -> "Обновление недоступно"
-                    true -> "Проверяем версию"
-                  end}
-                </button>
-              </.form>
-              <p :if={@latest_error?} class="text-sm bs-status-warning">
-                Не удалось проверить релизы.
-                <button type="button" phx-click="refresh_latest" class="bs-button bs-link">Повторить</button>
-              </p>
-              <button
-                :if={
-                  "agent_update" in @instance.actions and
-                    "release_manifest_v1" not in @instance.capabilities
-                }
-                id="agent-update"
-                type="button"
-                class="bs-button bs-button-outline"
-                phx-click="command"
-                phx-value-action="agent_update"
-                disabled={!@instance.online || busy?(@commands)}
-                data-action-confirm="Обновить агент до версии с поддержкой выбора релиза?"
-              >
-                <.icon name="refresh-cw" class="size-4" /> Обновить агента
-              </button>
-            </div>
-            <p :if={"agent_update" not in @instance.actions} class="text-sm bs-status-warning">
-              Этот агент не умеет обновлять себя. Один раз обновите его на сервере:
-              <code class="font-mono text-xs">docker compose pull agent && docker compose up -d agent</code>
-            </p>
-          </div>
-        </section>
-
-        <section id="instance-management" class="bs-infra-card bs-infra-section bs-infra-toolbar">
-          <h2 class="font-semibold">Управление</h2>
-          <.infrastructure_menu id="agent-actions-menu" label="Действия с франшизой">
-            <button
-              id="instance-restart"
-              type="button"
-              class="bs-menu-item"
-              phx-click="command"
-              phx-value-action="restart"
-              disabled={!@instance.online || busy?(@commands)}
-              data-action-confirm="Перезапустить сайт?"
-            >Перезапустить</button>
-
-            <button
-              id="instance-stop"
-              type="button"
-              class="bs-menu-item bs-danger"
-              phx-click="command"
-              phx-value-action="stop"
-              disabled={!@instance.online || busy?(@commands)}
-              data-action-confirm="Выключить сайт? Агент останется на связи."
-            >
-              Выключить сайт
-            </button>
-            <button
-              id="delete-instance"
-              type="button"
-              class="bs-menu-item bs-danger"
-              phx-click="delete"
-              data-action-confirm="Удалить экземпляр из бастиона? Если агент снова подключится, экземпляр появится заново."
-            >
-              Удалить из бастиона
-            </button>
-          </.infrastructure_menu>
-        </section>
-      </section>
+      <BastionWeb.InstanceLive.SettingsPanel.render context={assigns} />
     </Layouts.app>
     """
   end
@@ -3154,10 +1920,4 @@ defmodule BastionWeb.InstanceLive.Show do
   defp observed_state("stopped"), do: "Остановлено"
   defp observed_state("error"), do: "Ошибка"
   defp observed_state(_), do: "Нет подтверждённого состояния"
-
-  defp mobile_registry_status("current"), do: "Актуален"
-  defp mobile_registry_status("stale"), do: "Устарел · нужна сверка"
-  defp mobile_registry_status("conflict"), do: "Конфликт регистрации"
-  defp mobile_registry_status("source_unavailable"), do: "Источник недоступен"
-  defp mobile_registry_status(_), do: "Протокол пока не поддерживается"
 end

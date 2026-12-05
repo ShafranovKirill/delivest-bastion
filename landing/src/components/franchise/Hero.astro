@@ -1,0 +1,25 @@
+---
+interface Props {
+  demo: string;
+}
+const { demo } = Astro.props;
+---
+
+<section data-franchise-section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-inner">
+    <div class="hero-copy">
+      <h1 id="hero-title">
+        Сайт и мобильное приложение <em>для вашей сети.</em>
+      </h1>
+      <div class="actions">
+        <button class="pill gold" type="button" data-lead="pricing">
+          Обсудить подключение <span>↗</span>
+        </button>
+        <a class="pill hero-demo" href={demo} target="_blank" rel="noopener">
+          Посмотреть демо-сайт <span aria-hidden="true">↗</span>
+        </a>
+      </div>
+      <p class="launch-note">Стоимость запуска сайта зависит от масштаба франшизы. Сумму согласуем до начала работ.</p>
+    </div>
+  </div>
+</section>
