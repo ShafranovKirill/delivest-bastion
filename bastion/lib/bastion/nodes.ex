@@ -134,6 +134,14 @@ defmodule Bastion.Nodes do
     end
   end
 
+  def find_operation_for_instance(instance_id, id) do
+    with {:ok, id} <- Ecto.UUID.cast(id) do
+      Repo.one(from o in Operation, where: o.id == ^id and o.instance_id == ^instance_id)
+    else
+      _ -> nil
+    end
+  end
+
   def current_install_operation(%Node{} = node) do
     case node.install_progress["operation_id"] do
       nil -> nil

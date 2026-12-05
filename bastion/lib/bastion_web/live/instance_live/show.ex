@@ -31,6 +31,7 @@ defmodule BastionWeb.InstanceLive.Show do
   }
 
   alias BastionWeb.Presence
+  alias BastionWeb.InstanceLive.EnvironmentPanelState
 
   @tick :timer.seconds(15)
   @tabs [
@@ -68,15 +69,13 @@ defmodule BastionWeb.InstanceLive.Show do
          |> assign(
            page_title: instance.name,
            logs_form: to_form(%{"service" => "", "tail" => "200"}),
-           env_form: to_form(%{"content" => ""}),
-           env_request: nil,
-           env_loaded?: false,
-           env_open?: false,
+           environment: EnvironmentPanelState.new(),
            maintenance_form: to_form(%{"minutes" => "30"}),
            release_form: to_form(%{}, as: :release),
            rename_form: to_form(%{"name" => instance.name}, as: :instance),
            dump_form: to_form(%{}),
            detail: nil,
+           selected_operation: nil,
            delete_form: to_form(%{"confirm_instance_id" => ""}, as: :delete),
            restore_check_form: to_form(%{"evidence" => ""}, as: :restore_check),
            agent_release_form: to_form(%{}, as: :agent_release),
@@ -146,7 +145,7 @@ defmodule BastionWeb.InstanceLive.Show do
         socket
       end
 
-    {:noreply, load_metrics(socket)}
+    {:noreply, socket |> load_detail() |> load_metrics()}
   end
 
   defp tabs_for(%{transport: "node"}), do: @node_tabs
@@ -163,11 +162,11 @@ defmodule BastionWeb.InstanceLive.Show do
 
   @impl true
   def handle_event("open_technical_detail", %{"id" => id}, socket) do
-    {:noreply, assign(socket, :detail, id)}
+    {:noreply, socket |> assign(:detail, id) |> load_detail()}
   end
 
   def handle_event("close_technical_detail", _, socket) do
-    socket = assign(socket, :detail, nil)
+    socket = assign(socket, detail: nil, selected_operation: nil)
 
     socket =
       if socket.assigns.tab == "history" and socket.assigns.journal_result? do
@@ -185,7 +184,7 @@ defmodule BastionWeb.InstanceLive.Show do
   end
 
   def handle_event("close_env", _, socket),
-    do: {:noreply, assign(socket, :env_open?, false)}
+    do: {:noreply, update(socket, :environment, &EnvironmentPanelState.close/1)}
 
   def handle_event("mobile_registry_reconcile", _params, socket) do
     case Nodes.request_mobile_registry(socket.assigns.instance.id) do
@@ -545,14 +544,16 @@ defmodule BastionWeb.InstanceLive.Show do
     {:noreply, load_backups(socket)}
   end
 
-  def handle_event("env_load", _params, %{assigns: %{env_loaded?: true}} = socket),
-    do: {:noreply, assign(socket, :env_open?, true)}
+  def handle_event("env_load", _params, %{assigns: %{environment: %{loaded?: true}}} = socket),
+    do: {:noreply, update(socket, :environment, &EnvironmentPanelState.open/1)}
 
   def handle_event("env_load", _params, socket), do: handle_event("env_reload", %{}, socket)
 
   def handle_event("env_reload", _params, socket) do
     {:noreply,
-     send_command(socket, "env_read", %{}, &assign(&1, env_request: &2.id, env_open?: true))}
+     send_command(socket, "env_read", %{}, fn socket, command ->
+       update(socket, :environment, &EnvironmentPanelState.request(&1, command.id))
+     end)}
   end
 
   def handle_event(
@@ -560,21 +561,16 @@ defmodule BastionWeb.InstanceLive.Show do
         %{"env_open" => "true", "content" => content},
         %{assigns: %{tab: "settings", instance: %{transport: "agent"}}} = socket
       ) do
-    {:noreply,
-     assign(socket,
-       env_form: to_form(%{"content" => content}),
-       env_loaded?: true,
-       env_open?: true
-     )}
+    {:noreply, update(socket, :environment, &EnvironmentPanelState.recover(&1, content))}
   end
 
   def handle_event("recover_env", _, socket), do: {:noreply, socket}
 
   def handle_event("env_change", %{"content" => content}, socket),
-    do: {:noreply, assign(socket, env_form: to_form(%{"content" => content}))}
+    do: {:noreply, update(socket, :environment, &EnvironmentPanelState.change(&1, content))}
 
   def handle_event("env_save", %{"content" => content}, socket) do
-    socket = assign(socket, env_form: to_form(%{"content" => content}))
+    socket = update(socket, :environment, &EnvironmentPanelState.change(&1, content))
 
     {:noreply,
      send_command(socket, "env_write", %{"content" => content}, fn socket, _command ->
@@ -778,14 +774,18 @@ defmodule BastionWeb.InstanceLive.Show do
         %{assigns: %{instance: %{id: id}}} = socket
       ) do
     socket =
-      if command.id == socket.assigns.env_request and command.status == "error",
-        do: socket |> assign(env_request: nil) |> put_flash(:error, "Не удалось загрузить .env"),
+      if command.id == socket.assigns.environment.request_id and command.status == "error",
+        do:
+          socket
+          |> update(:environment, &EnvironmentPanelState.failed/1)
+          |> put_flash(:error, "Не удалось загрузить .env"),
         else: socket
 
     {:noreply,
      socket
      |> load_commands()
-     |> assign(last_update_command: Instances.last_update_command(id))}
+     |> assign(last_update_command: Instances.last_update_command(id))
+     |> load_detail()}
   end
 
   def handle_info({:backup_updated, _backup}, socket), do: {:noreply, load_backups(socket)}
@@ -798,13 +798,11 @@ defmodule BastionWeb.InstanceLive.Show do
       ),
       do: {:noreply, reload(socket)}
 
-  def handle_info({:env_loaded, %{id: id}, content}, %{assigns: %{env_request: id}} = socket) do
-    {:noreply,
-     assign(socket,
-       env_form: to_form(%{"content" => content}),
-       env_request: nil,
-       env_loaded?: true
-     )}
+  def handle_info(
+        {:env_loaded, %{id: id}, content},
+        %{assigns: %{environment: %{request_id: id}}} = socket
+      ) do
+    {:noreply, update(socket, :environment, &EnvironmentPanelState.loaded(&1, content))}
   end
 
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, socket),
@@ -856,8 +854,23 @@ defmodule BastionWeb.InstanceLive.Show do
   defp reload(socket) do
     case Instances.get_instance(socket.assigns.instance.id) do
       nil -> push_navigate(socket, to: ~p"/instances")
-      instance -> assign_instance(socket, instance)
+      instance -> socket |> assign_instance(instance) |> load_detail()
     end
+  end
+
+  defp load_detail(%{assigns: %{detail: nil}} = socket),
+    do: assign(socket, :selected_operation, nil)
+
+  defp load_detail(socket) do
+    %{instance: instance, detail: id} = socket.assigns
+
+    operation =
+      case instance.transport do
+        "node" -> Nodes.find_operation_for_instance(instance.id, id)
+        _ -> Instances.get_command(instance.id, id)
+      end
+
+    assign(socket, :selected_operation, operation)
   end
 
   defp assign_instance(socket, instance) do
@@ -1066,7 +1079,7 @@ defmodule BastionWeb.InstanceLive.Show do
       section_path={list_path(@search)}
     >
       <.action_confirmation />
-      <% detail = Enum.find(@commands ++ @node_operations, &(&1.id == @detail)) %>
+      <% detail = @selected_operation %>
       <.infrastructure_dialog
         :if={detail}
         id={"technical-detail-#{@detail}"}

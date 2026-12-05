@@ -6,7 +6,7 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
   attr :context, :map, required: true
 
   def render(%{context: context}) do
-    assigns = context
+    assigns = Map.put(context, :env_form, to_form(%{"content" => context.environment.content}))
 
     ~H"""
     <section id="env" class="bs-infra-card">
@@ -26,12 +26,12 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
             phx-click="env_load"
             disabled={
               !@instance.online || busy?(@commands) || !env_supported?(@instance) ||
-                @env_request
+                @environment.request_id
             }
           >
-            <span :if={@env_request} class="bs-spinner"></span>
-            <.icon :if={!@env_request} name="download" class="size-4" />
-            {if @env_loaded?, do: "Открыть редактор", else: "Загрузить"}
+            <span :if={@environment.request_id} class="bs-spinner"></span>
+            <.icon :if={!@environment.request_id} name="download" class="size-4" />
+            {if @environment.loaded?, do: "Открыть редактор", else: "Загрузить"}
           </button>
         </div>
         <div
@@ -50,44 +50,53 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
         </p>
 
         <.infrastructure_dialog
-          id={if @env_open?, do: "env-editor", else: "env-editor-closed"}
+          id={if @environment.open?, do: "env-editor", else: "env-editor-closed"}
           title="Переменные окружения (.env)"
           return_focus="env-load"
           variant="sheet"
-          close_event={if @env_open?, do: "close_env"}
+          close_event={if @environment.open?, do: "close_env"}
         >
-          <p :if={@env_request} class="bs-infra-muted mt-3 text-sm" role="status">
+          <p :if={@environment.request_id} class="bs-infra-muted mt-3 text-sm" role="status">
             Загружаем .env…
           </p>
           <button
-            :if={!@env_request}
+            :if={!@environment.request_id}
             id="env-reload"
             type="button"
             class="bs-button bs-button-outline mt-3"
             phx-click="env_reload"
             disabled={!@instance.online || busy?(@commands)}
             data-action-confirm={
-              if @env_loaded?, do: "Перечитать .env с сервера? Текст в редакторе будет заменён."
+              if @environment.loaded?,
+                do: "Перечитать .env с сервера? Текст в редакторе будет заменён."
             }
           >Перечитать с сервера</button>
           <.form
-            for={if @env_open? && @env_loaded?, do: @env_form, else: to_form(%{"content" => ""})}
+            for={
+              if @environment.open? && @environment.loaded?,
+                do: @env_form,
+                else: to_form(%{"content" => ""})
+            }
             id="env-form"
             phx-change="env_change"
             phx-auto-recover="recover_env"
             phx-submit="env_save"
             class="bs-infra-form"
-            hidden={!@env_open? || !@env_loaded? || not is_nil(@env_request)}
+            hidden={
+              !@environment.open? || !@environment.loaded? || not is_nil(@environment.request_id)
+            }
           >
             <input
               type="hidden"
               name="env_open"
-              value={if @env_open? && @env_loaded?, do: "true", else: "false"}
+              value={if @environment.open? && @environment.loaded?, do: "true", else: "false"}
             />
             <.input
               name="content"
               id="content"
-              value={if @env_open? && @env_loaded?, do: @env_form[:content].value, else: ""}
+              value={
+                if @environment.open? && @environment.loaded?, do: @env_form[:content].value, else: ""
+              }
               type="textarea"
               label="Содержимое .env"
               rows="18"
@@ -99,8 +108,8 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
               type="submit"
               class="bs-button bs-button-primary"
               disabled={
-                !@env_open? || !@env_loaded? || !@instance.online || busy?(@commands) ||
-                  not is_nil(@env_request)
+                !@environment.open? || !@environment.loaded? || !@instance.online || busy?(@commands) ||
+                  not is_nil(@environment.request_id)
               }
               data-action-confirm="Сохранить .env и пересоздать сервисы с новыми значениями?"
             >

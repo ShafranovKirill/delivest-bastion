@@ -418,6 +418,52 @@ defmodule BastionWeb.InstanceLiveTest do
     assert has_element?(view, "#managed-diagnostics", "Диагностика")
     view |> element("#detail-#{operation.id}") |> render_click()
     assert has_element?(view, "#technical-detail-#{operation.id}", "probe failed")
+
+    other_id = Ecto.UUID.generate()
+    {:ok, _} = Bastion.Nodes.prepare_instance(node.id, other_id, "Другая", %{}, "other", 18083)
+
+    {:ok, other_view, _} =
+      live(log_in(conn), ~p"/instances/#{other_id}?tab=history&operation=#{operation.id}")
+
+    refute has_element?(other_view, "#technical-detail-#{operation.id}")
+  end
+
+  test "opens an agent journal result outside the recent command list", %{conn: conn} do
+    instance = instance_fixture()
+    other = instance_fixture()
+    old_at = DateTime.utc_now() |> DateTime.add(-86_400, :second) |> DateTime.truncate(:second)
+
+    old =
+      Bastion.Repo.insert!(%Bastion.Instances.Command{
+        instance_id: instance.id,
+        action: "logs",
+        status: "ok",
+        requested_by: "operator",
+        output: "old journal result",
+        inserted_at: old_at,
+        updated_at: old_at
+      })
+
+    for _ <- 1..21 do
+      Bastion.Repo.insert!(%Bastion.Instances.Command{
+        instance_id: instance.id,
+        action: "status",
+        status: "ok",
+        requested_by: "operator"
+      })
+    end
+
+    refute Enum.any?(Instances.list_commands(instance.id), &(&1.id == old.id))
+
+    {:ok, view, _} =
+      live(log_in(conn), ~p"/instances/#{instance.id}?tab=history&operation=#{old.id}")
+
+    assert has_element?(view, "#technical-detail-#{old.id}", "old journal result")
+
+    {:ok, other_view, _} =
+      live(log_in(conn), ~p"/instances/#{other.id}?tab=history&operation=#{old.id}")
+
+    refute has_element?(other_view, "#technical-detail-#{old.id}")
   end
 
   test "owner confirms a prepared browser route and starts primary switch", %{conn: conn} do
