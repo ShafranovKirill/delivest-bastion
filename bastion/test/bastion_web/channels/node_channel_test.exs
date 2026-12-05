@@ -106,6 +106,74 @@ defmodule BastionWeb.NodeChannelTest do
     assert_reply ref, :error
   end
 
+  test "v1 reconnect replays the original command and persists its result once" do
+    {:ok, node, token} = Nodes.create_node("reconnect")
+    {:ok, _, credential} = Nodes.register(token, 1)
+    instance_id = Ecto.UUID.generate()
+    {:ok, placement} = Nodes.prepare_instance(node.id, instance_id, "Cafe", %{}, "cafe", 18_080)
+    topic = "node:" <> node.id
+
+    {:ok, socket} =
+      connect(NodeSocket, %{},
+        connect_info: %{x_headers: [{"x-delivest-node-token", credential}]}
+      )
+
+    assert {:error, %{reason: "unsupported_protocol"}} =
+             subscribe_and_join(socket, topic, %{"protocol_version" => 2})
+
+    {:ok, %{capabilities: [], mobile_registry_generations: %{}}, joined} =
+      subscribe_and_join(socket, topic, %{"protocol_version" => 1})
+
+    {:ok, operation} = Nodes.queue(instance_id, "status", "operator")
+
+    command = %{
+      protocol_version: 1,
+      operation_id: operation.id,
+      node_id: node.id,
+      instance_id: instance_id,
+      placement_revision: placement.revision,
+      action: "status",
+      args: %{}
+    }
+
+    assert_push "command", ^command
+    ref = push(joined, "command_ack", %{"operation_id" => operation.id})
+    assert_reply ref, :ok
+    assert %Operation{status: "running", acknowledged_at: %DateTime{}} = Repo.reload!(operation)
+
+    progress = %{"stage" => "executing"}
+
+    ref =
+      push(joined, "command_progress", %{"operation_id" => operation.id, "progress" => progress})
+
+    assert_reply ref, :ok
+    assert %Operation{progress: ^progress} = Repo.reload!(operation)
+
+    Process.unlink(joined.channel_pid)
+    assert :ok = close(joined)
+
+    {:ok, _, rejoined} = subscribe_and_join(socket, topic, %{"protocol_version" => 1})
+    assert_push "command", ^command
+
+    result = %{"status" => "running"}
+    payload = %{"operation_id" => operation.id, "status" => "ok", "result" => result}
+    ref = push(rejoined, "command_result", payload)
+    assert_reply ref, :ok
+
+    assert [
+             %Operation{
+               status: "ok",
+               result: ^result,
+               finished_at: %DateTime{},
+               requested_by: "operator"
+             } = finished
+           ] = Nodes.operations_for(instance_id)
+
+    ref = push(rejoined, "command_result", payload)
+    assert_reply ref, :ok
+    assert Nodes.operations_for(instance_id) == [finished]
+  end
+
   test "bootstrap credentials are encrypted, acknowledged after commit and scoped to a placement" do
     {:ok, node, token} = Nodes.create_node("pilot")
     {:ok, _, credential} = Nodes.register(token, 1)
