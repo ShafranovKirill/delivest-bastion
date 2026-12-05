@@ -396,6 +396,30 @@ defmodule BastionWeb.InstanceLiveTest do
            )
   end
 
+  test "node operation result follows its journal ID across tabs", %{conn: conn} do
+    {:ok, node, _} = Bastion.Nodes.create_node("Сервер проверки")
+    instance_id = Ecto.UUID.generate()
+
+    {:ok, _placement} =
+      Bastion.Nodes.prepare_instance(node.id, instance_id, "Проверка", %{}, "check", 18082)
+
+    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{instance_id}?tab=placement")
+    {:ok, operation} = Bastion.Nodes.queue(instance_id, "diagnostics", "operator")
+
+    view |> element("#tab-updates") |> render_click()
+
+    assert {:ok, _} =
+             Bastion.Nodes.update_operation(node.id, operation.id, "command_result", %{
+               "status" => "error",
+               "result" => %{"reason" => "probe failed"}
+             })
+
+    view |> element("#tab-placement") |> render_click()
+    assert has_element?(view, "#managed-diagnostics", "Диагностика")
+    view |> element("#detail-#{operation.id}") |> render_click()
+    assert has_element?(view, "#technical-detail-#{operation.id}", "probe failed")
+  end
+
   test "owner confirms a prepared browser route and starts primary switch", %{conn: conn} do
     Application.put_env(:bastion, :domain_dns_resolver, Bastion.TestDomainDNS)
     Application.put_env(:bastion, :test_domain_addresses, {:ok, ["8.8.8.8"]})
@@ -579,7 +603,9 @@ defmodule BastionWeb.InstanceLiveTest do
     assert has_element?(lv, "[id^=command-]", "Обновление")
 
     [command] = Instances.list_commands(instance.id)
+    lv |> element("#tab-settings") |> render_click()
     Instances.command_finished(instance.id, command.id, true, "all good")
+    lv |> element("#tab-logs") |> render_click()
     refute render(lv) =~ "all good"
     lv |> element("#detail-#{command.id}") |> render_click()
     assert has_element?(lv, "#technical-detail-#{command.id}", "all good")
@@ -824,6 +850,30 @@ defmodule BastionWeb.InstanceLiveTest do
 
     lv |> form("#env-form", %{"content" => "PHX_HOST=b.example.com\n"}) |> render_submit()
     assert_receive {:agent_got, "env_write", %{"content" => "PHX_HOST=b.example.com\n"}}
+  end
+
+  test "keeps an environment draft across tabs and recovers it after reconnect", %{conn: conn} do
+    instance = instance_fixture()
+    bring_online(instance)
+    path = ~p"/instances/#{instance.id}?tab=settings"
+
+    {:ok, lv, _} = live(log_in(conn), path)
+    lv |> element("#env-load") |> render_click()
+    assert_receive {:agent_got, "env_read", %{}}
+
+    [command] = Instances.list_commands(instance.id)
+    Instances.command_finished(instance.id, command.id, true, "PHX_HOST=initial.example.com\n")
+    assert has_element?(lv, "#env-editor textarea", "PHX_HOST=initial.example.com")
+
+    draft = "PHX_HOST=draft.example.com\n"
+    lv |> form("#env-form", %{"content" => draft}) |> render_change()
+    lv |> element("#tab-updates") |> render_click()
+    lv |> element("#tab-settings") |> render_click()
+    assert has_element?(lv, "#env-editor textarea", "PHX_HOST=draft.example.com")
+
+    {:ok, reconnected, _} = live(log_in(conn), path)
+    render_change(reconnected, "recover_env", %{"env_open" => "true", "content" => draft})
+    assert has_element?(reconnected, "#env-editor textarea", "PHX_HOST=draft.example.com")
   end
 
   test "offline agents get no commands and can be removed", %{conn: conn} do
