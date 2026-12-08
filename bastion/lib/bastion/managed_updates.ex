@@ -12,9 +12,9 @@ defmodule Bastion.ManagedUpdates do
   @sha ~r/\A[0-9a-f]{64}\z/
 
   def start(instance_id, requested_by, request_key \\ nil, release \\ nil) do
-    with {:ok, release} <- resolve(release),
-         :ok <- validate_key(request_key),
-         {:ok, id} <- Ecto.UUID.cast(instance_id) do
+    with :ok <- validate_key(request_key),
+         {:ok, id} <- Ecto.UUID.cast(instance_id),
+         {:ok, release} <- if(is_nil(release), do: next(id), else: resolve(release)) do
       result =
         Repo.transaction(fn ->
           instance = Repo.one(from i in Instance, where: i.id == ^id, lock: "FOR UPDATE")
@@ -67,7 +67,14 @@ defmodule Bastion.ManagedUpdates do
     end
   end
 
-  def resolve(nil), do: Managed.latest()
+  def next(instance_id) do
+    case Nodes.placement_for(instance_id) do
+      %Placement{observed_release: version} -> Managed.next(version)
+      _ -> {:error, :installation_not_ready}
+    end
+  end
+
+  def resolve(nil), do: Managed.latest_upgrade()
 
   def resolve(%{version: version, url: url, sha256: sha} = release)
       when is_binary(version) and is_binary(url) and is_binary(sha) do
@@ -75,12 +82,22 @@ defmodule Bastion.ManagedUpdates do
       "https://github.com/ShafranovKirill/delivest/releases/download/v#{version}/delivest-deploy-#{version}.tar.gz"
 
     if Regex.match?(@version, version) and Regex.match?(@sha, sha) and url == expected and
-         map_size(release) == 3,
+         valid_base?(release),
        do: {:ok, release},
        else: {:error, :invalid_release}
   end
 
   def resolve(_), do: {:error, :invalid_release}
+
+  def source_compatible?(%{base_version: base}, current), do: base == current
+  def source_compatible?(_, _), do: false
+
+  defp valid_base?(%{base_version: base} = release) when is_binary(base) do
+    map_size(release) == 4 and Regex.match?(@version, base) and
+      Releases.newer?(release.version, base)
+  end
+
+  defp valid_base?(_), do: false
 
   def args(release),
     do: %{
@@ -106,6 +123,9 @@ defmodule Bastion.ManagedUpdates do
 
     unless Releases.newer?(release.version, placement.observed_release),
       do: Repo.rollback(:not_newer)
+
+    unless source_compatible?(release, placement.observed_release),
+      do: Repo.rollback(:source_release_changed)
 
     case Nodes.queue_deferred(instance_id, "instance_update", requested_by, args(release)) do
       {:ok, operation} -> operation

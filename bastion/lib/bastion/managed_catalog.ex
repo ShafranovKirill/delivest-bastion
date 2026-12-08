@@ -60,7 +60,7 @@ defmodule Bastion.ManagedCatalog do
 
     if Application.get_env(:bastion, :managed_catalog_fetch, true) and is_nil(state.started) and
          stale?(state, now) do
-      task = Task.Supervisor.async_nolink(Bastion.TaskSupervisor, fn -> Managed.latest() end)
+      task = Task.Supervisor.async_nolink(Bastion.TaskSupervisor, fn -> Managed.catalog() end)
       {:started, %{state | started: task, at: now}}
     else
       {:unchanged, state}

@@ -156,7 +156,9 @@ defmodule Bastion.TelegramTest do
     assert_received {:telegram, "sendMessage", %{"text" => "Не нашёл «nothing»." <> _}}
   end
 
-  test "managed cards distinguish site and heartbeat and the pinned confirmation queues only once" do
+  @tag :tmp_dir
+  test "managed cards distinguish site and heartbeat and the pinned confirmation queues only once",
+       %{tmp_dir: dir} do
     {:ok, node, token} = Nodes.create_node("Pilot")
     {:ok, _, _} = Nodes.register(token, 1)
     id = Ecto.UUID.generate()
@@ -176,27 +178,42 @@ defmodule Bastion.TelegramTest do
     |> Repo.update!()
 
     ref = self()
+    path = Path.join(dir, "delivest-deploy-1.3.0.tar.gz")
+    policy = Jason.encode!(%{"base_version" => "1.2.0", "compatibility" => "compatible"})
+
+    :ok =
+      :erl_tar.create(String.to_charlist(path), [{~c"managed-upgrade.json", policy}], [
+        :compressed
+      ])
+
+    package = File.read!(path)
+    digest = Base.encode16(:crypto.hash(:sha256, package), case: :lower)
 
     Req.Test.stub(Bastion.Http, fn conn ->
-      if conn.host == "api.github.com" do
-        Req.Test.json(conn, %{
-          "tag_name" => "v1.3.0",
-          "draft" => false,
-          "prerelease" => false,
-          "published_at" => "2026-11-28T09:00:00Z",
-          "assets" => [
-            %{
-              "name" => "delivest-deploy-1.3.0.tar.gz",
-              "digest" => "sha256:" <> String.duplicate("a", 64),
-              "browser_download_url" =>
-                "https://github.com/ShafranovKirill/delivest/releases/download/v1.3.0/delivest-deploy-1.3.0.tar.gz"
-            }
-          ]
-        })
-      else
-        {:ok, body, conn} = Plug.Conn.read_body(conn)
-        send(ref, {:telegram, List.last(conn.path_info), Jason.decode!(body)})
-        Req.Test.json(conn, %{"ok" => true, "result" => %{"message_id" => 7}})
+      case conn.host do
+        "api.github.com" ->
+          Req.Test.json(conn, %{
+            "tag_name" => "v1.3.0",
+            "draft" => false,
+            "prerelease" => false,
+            "published_at" => "2026-11-28T09:00:00Z",
+            "assets" => [
+              %{
+                "name" => "delivest-deploy-1.3.0.tar.gz",
+                "digest" => "sha256:" <> digest,
+                "browser_download_url" =>
+                  "https://github.com/ShafranovKirill/delivest/releases/download/v1.3.0/delivest-deploy-1.3.0.tar.gz"
+              }
+            ]
+          })
+
+        "github.com" ->
+          Plug.Conn.send_resp(conn, 200, package)
+
+        _ ->
+          {:ok, body, conn} = Plug.Conn.read_body(conn)
+          send(ref, {:telegram, List.last(conn.path_info), Jason.decode!(body)})
+          Req.Test.json(conn, %{"ok" => true, "result" => %{"message_id" => 7}})
       end
     end)
 
@@ -258,7 +275,8 @@ defmodule Bastion.TelegramTest do
     Bot.node_operation_updated(%{successful | progress: %{"stage" => "executing"}})
     assert_receive {:telegram, "editMessageText", final_card}
     assert final_card["text"] =~ "Обновление Delivest · Успешно"
-    assert final_card["text"] =~ "Установлена актуальная версия 1.3.0"
+    assert final_card["text"] =~ "Установлена 1.3.0"
+    refute final_card["text"] =~ "актуальная версия"
     refute final_card["text"] =~ "executing"
     assert Nodes.placement_for(id).observed_release == "1.3.0"
   end

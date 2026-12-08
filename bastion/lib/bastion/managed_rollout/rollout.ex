@@ -8,6 +8,7 @@ defmodule Bastion.ManagedRollout.Rollout do
     field :version, :string
     field :url, :string
     field :sha256, :string
+    field :base_version, :string
     field :status, :string, default: "running"
     field :requested_by, :string
     field :paused_reason, :string

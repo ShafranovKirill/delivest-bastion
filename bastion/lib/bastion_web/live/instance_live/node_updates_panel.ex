@@ -38,7 +38,7 @@ defmodule BastionWeb.InstanceLive.NodeUpdatesPanel do
           </dd>
         </div>
         <div>
-          <dt>Опубликован</dt><dd>
+          <dt>Доступное обновление</dt><dd>
             {(@managed_latest && @managed_latest.version) || "Нет данных"}
           </dd>
         </div>
@@ -48,6 +48,12 @@ defmodule BastionWeb.InstanceLive.NodeUpdatesPanel do
       </p>
       <p :if={@managed_release_state == :error} class="bs-danger text-sm" role="alert">
         Каталог релизов недоступен. Повторите проверку.
+      </p>
+      <p :if={@managed_release_state == :current} class="text-sm" role="status">
+        Установлена актуальная версия.
+      </p>
+      <p :if={@managed_release_state == :no_upgrade_path} class="bs-danger text-sm" role="alert">
+        Для установленной версии не найден совместимый пакет обновления.
       </p>
       <% update = Enum.find(@node_operations, &(&1.action == "instance_update")) %>
       <div :if={update} id="managed-update-result" class="bs-infra-callout bs-infra-toolbar">
