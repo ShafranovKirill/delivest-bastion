@@ -356,6 +356,14 @@ defmodule Bastion.Instances do
     |> Repo.all()
   end
 
+  def get_command(instance_id, id) do
+    with {:ok, id} <- Ecto.UUID.cast(id) do
+      Repo.one(from c in Command, where: c.id == ^id and c.instance_id == ^instance_id)
+    else
+      _ -> nil
+    end
+  end
+
   def last_update_command(instance_id) do
     Command
     |> where([c], c.instance_id == ^instance_id and c.action == "update")
