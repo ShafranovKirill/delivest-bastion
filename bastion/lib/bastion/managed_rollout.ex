@@ -7,6 +7,7 @@ defmodule Bastion.ManagedRollout do
   alias Bastion.Instances.Instance
   alias Bastion.ManagedRollout.{Item, Rollout, Worker}
   alias Bastion.Nodes.{Operation, Placement}
+  alias Bastion.Releases.Managed
 
   def latest do
     Repo.one(
@@ -55,7 +56,7 @@ defmodule Bastion.ManagedRollout do
              %Placement{observed_state: "running", observed_release: version, node: node}}
             when is_binary(version) ->
               if not node.maintenance and not MapSet.member?(busy, instance.id) and
-                   Bastion.Releases.newer?(release.version, version),
+                   ManagedUpdates.source_compatible?(release, version),
                  do: [instance],
                  else: []
 
@@ -87,6 +88,7 @@ defmodule Bastion.ManagedRollout do
               version: release.version,
               url: release.url,
               sha256: release.sha256,
+              base_version: release[:base_version],
               requested_by: requested_by
             }
             |> Ecto.Changeset.change()
@@ -158,6 +160,8 @@ defmodule Bastion.ManagedRollout do
   end
 
   def advance(id) do
+    verify_legacy_base(id)
+
     result =
       Repo.transaction(fn ->
         rollout = Repo.one(from r in Rollout, where: r.id == ^id, lock: "FOR UPDATE")
@@ -247,8 +251,34 @@ defmodule Bastion.ManagedRollout do
     end
   end
 
+  # Previously saved plans have a pinned URL and checksum, but no verified source version.
+  defp verify_legacy_base(id) do
+    query =
+      from r in Rollout,
+        as: :rollout,
+        where: r.id == ^id and r.status == "running" and is_nil(r.base_version)
+
+    rollout =
+      Repo.one(
+        from r in query,
+          where:
+            exists(
+              from i in Item,
+                where: i.rollout_id == parent_as(:rollout).id and i.status == "pending"
+            )
+      )
+
+    with %Rollout{} <- rollout,
+         {:ok, %{base_version: base}} <- Managed.verify_upgrade(pinned_release(rollout)) do
+      Repo.update_all(query, set: [base_version: base])
+    end
+  end
+
+  defp dispatch_item(%{base_version: nil}, _item),
+    do: Repo.rollback({:dispatch_failed, :no_upgrade_path})
+
   defp dispatch_item(rollout, item) do
-    release = %{version: rollout.version, url: rollout.url, sha256: rollout.sha256}
+    release = pinned_release(rollout)
 
     case queue_item(item, rollout, release) do
       {:ok, operation} ->
@@ -261,6 +291,15 @@ defmodule Bastion.ManagedRollout do
       {:error, reason} ->
         Repo.rollback({:dispatch_failed, reason})
     end
+  end
+
+  defp pinned_release(rollout) do
+    %{
+      version: rollout.version,
+      url: rollout.url,
+      sha256: rollout.sha256,
+      base_version: rollout.base_version
+    }
   end
 
   defp queue_item(item, rollout, release) do

@@ -5,6 +5,7 @@ defmodule Bastion.ManagedRolloutTest do
   alias Bastion.Nodes.Operation
 
   @release %{
+    base_version: "1.0.0",
     version: "9.0.0",
     url:
       "https://github.com/ShafranovKirill/delivest/releases/download/v9.0.0/delivest-deploy-9.0.0.tar.gz",
@@ -91,6 +92,34 @@ defmodule Bastion.ManagedRolloutTest do
              Enum.sort([first_id, second_id])
 
     refute Enum.any?(rollout.items, &(&1.instance_id == maintenance_id))
+  end
+
+  test "a pinned rollout checks the base version again at dispatch" do
+    {_node, id} = installation("base-changed", 18106)
+    release = Map.put(@release, :base_version, Nodes.placement_for(id).observed_release)
+
+    assert {:ok, rollout} = ManagedRollout.start([id], id, "admin", release)
+    assert rollout.base_version == release.base_version
+
+    Nodes.placement_for(id)
+    |> Ecto.Changeset.change(observed_release: "8.0.0")
+    |> Repo.update!()
+
+    assert :ok = ManagedRollout.advance(rollout.id)
+    assert ManagedRollout.get(rollout.id).status == "paused"
+    assert Nodes.operations_for(id) == []
+  end
+
+  test "an older saved rollout does not dispatch until its package base is verified" do
+    {_node, id} = installation("legacy-rollout", 18107)
+    assert {:ok, rollout} = ManagedRollout.start([id], id, "admin", @release)
+    rollout |> Ecto.Changeset.change(base_version: nil) |> Repo.update!()
+
+    Req.Test.stub(Bastion.Http, fn conn -> Plug.Conn.send_resp(conn, 503, "unavailable") end)
+
+    assert :ok = ManagedRollout.advance(rollout.id)
+    assert ManagedRollout.get(rollout.id).status == "paused"
+    assert Nodes.operations_for(id) == []
   end
 
   test "a paused queue blocks a second rollout" do

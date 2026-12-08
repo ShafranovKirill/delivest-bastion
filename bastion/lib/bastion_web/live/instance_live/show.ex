@@ -741,15 +741,27 @@ defmodule BastionWeb.InstanceLive.Show do
   def handle_async(:managed_latest, {:ok, {:ok, release}}, socket),
     do: {:noreply, assign(socket, managed_latest: release, managed_release_state: :ready)}
 
+  def handle_async(:managed_latest, {:ok, {:error, :already_current}}, socket),
+    do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :current)}
+
+  def handle_async(:managed_latest, {:ok, {:error, :no_upgrade_path}}, socket),
+    do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :no_upgrade_path)}
+
   def handle_async(:managed_latest, _result, socket),
     do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :error)}
 
   defp maybe_fetch_managed_latest(socket) do
     socket = assign(socket, managed_latest: nil, managed_release_state: :loading)
 
-    if connected?(socket) and socket.assigns.instance.transport == "node",
-      do: start_async(socket, :managed_latest, fn -> Releases.Managed.latest() end),
-      else: socket
+    case socket.assigns.node_placement do
+      %{observed_release: version} when is_binary(version) ->
+        if connected?(socket),
+          do: start_async(socket, :managed_latest, fn -> Releases.Managed.next(version) end),
+          else: socket
+
+      _ ->
+        assign(socket, managed_release_state: :unreported)
+    end
   end
 
   defp fetch_latest(socket) do
@@ -853,10 +865,21 @@ defmodule BastionWeb.InstanceLive.Show do
 
   defp reload(socket) do
     case Instances.get_instance(socket.assigns.instance.id) do
-      nil -> push_navigate(socket, to: ~p"/instances")
-      instance -> socket |> assign_instance(instance) |> load_detail()
+      nil ->
+        push_navigate(socket, to: ~p"/instances")
+
+      instance ->
+        previous = socket.assigns.node_placement
+        socket = socket |> assign_instance(instance) |> load_detail()
+
+        if placement_release(previous) != placement_release(socket.assigns.node_placement),
+          do: maybe_fetch_managed_latest(socket),
+          else: socket
     end
   end
+
+  defp placement_release(nil), do: nil
+  defp placement_release(placement), do: placement.observed_release
 
   defp load_detail(%{assigns: %{detail: nil}} = socket),
     do: assign(socket, :selected_operation, nil)
