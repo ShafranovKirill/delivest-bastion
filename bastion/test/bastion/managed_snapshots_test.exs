@@ -1,7 +1,7 @@
 defmodule Bastion.ManagedSnapshotsTest do
   use Bastion.DataCase, async: false
 
-  alias Bastion.{ManagedSnapshots, Nodes, Repo}
+  alias Bastion.{BackupStorage, ManagedSnapshots, Nodes, Repo}
   alias Bastion.ManagedSnapshots.RestoreDrillWorker
   alias Bastion.Snapshots.Snapshot
 
@@ -211,6 +211,86 @@ defmodule Bastion.ManagedSnapshotsTest do
     after
       File.rm_rf!(directory)
     end
+  end
+
+  test "a local archive remains readable after switching to external S3 without an env key" do
+    System.delete_env("MANAGED_BACKUP_ENCRYPTION_KEY")
+
+    {:ok, local} = BackupStorage.save(%{"mode" => "local"})
+    {:ok, node, token} = Nodes.create_node("local-storage")
+    {:ok, _, _} = Nodes.register(token, 1)
+    instance_id = Ecto.UUID.generate()
+    {:ok, _} = Nodes.prepare_instance(node.id, instance_id, "Pilot", %{}, "pilot", 18080)
+
+    :ok =
+      Nodes.record_heartbeat(node.id, %{
+        "sample_id" => Ecto.UUID.generate(),
+        "sampled_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+        "version" => "0.2.0",
+        "metrics" => %{},
+        "instances" => [],
+        "infrastructure" => %{"ready" => true}
+      })
+
+    instance = Bastion.Instances.get_instance(instance_id)
+    assert {:ok, snapshot} = ManagedSnapshots.start(instance, "owner")
+    assert snapshot.storage_profile_id == local.id
+
+    assert {:ok, external} =
+             BackupStorage.save(%{
+               "mode" => "external",
+               "url" => "https://external.test",
+               "bucket" => "external",
+               "access_key" => "external-key",
+               "password" => "new-secret"
+             })
+
+    test_pid = self()
+    path = "/backups/" <> snapshot.key
+
+    Req.Test.stub(Bastion.Http, fn
+      %{method: "PUT", request_path: "/backups"} = conn ->
+        Plug.Conn.send_resp(conn, 200, "")
+
+      %{method: "PUT", request_path: ^path} = conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn, length: 100_000)
+        send(test_pid, {:stored, body})
+        Plug.Conn.send_resp(conn, 200, "")
+    end)
+
+    directory = Path.join(System.tmp_dir!(), "bastion-storage-test-#{snapshot.id}")
+    on_exit(fn -> File.rm_rf!(directory) end)
+    original = archive(directory, instance_id, "local")
+    assert {:ok, saved} = ManagedSnapshots.store(snapshot, original)
+    assert_receive {:stored, ciphertext}
+
+    Req.Test.stub(Bastion.Http, fn %{method: "GET", request_path: ^path} = conn ->
+      Plug.Conn.send_resp(conn, 200, ciphertext)
+    end)
+
+    restored = Path.join(directory, "restored.tar.gz")
+    assert :ok = ManagedSnapshots.fetch(saved, restored)
+    assert File.read!(restored) == File.read!(original)
+
+    external_id = Ecto.UUID.generate()
+
+    {:ok, _placement} =
+      Nodes.prepare_instance(node.id, external_id, "External", %{}, "external", 18081)
+
+    assert {:ok, external_snapshot} =
+             ManagedSnapshots.start(Bastion.Instances.get_instance(external_id), "owner")
+
+    assert external_snapshot.storage_profile_id == external.id
+    external_path = "/external/" <> external_snapshot.key
+
+    Req.Test.stub(Bastion.Http, fn %{method: "PUT", request_path: ^external_path} = conn ->
+      assert [authorization] = Plug.Conn.get_req_header(conn, "authorization")
+      assert authorization =~ "Credential=external-key/"
+      Plug.Conn.send_resp(conn, 200, "")
+    end)
+
+    external_archive = archive(directory, external_id, "external")
+    assert {:ok, %{status: "ok"}} = ManagedSnapshots.store(external_snapshot, external_archive)
   end
 
   test "confirmed deletion requires stopped placement and released domains, then retires only its placement" do

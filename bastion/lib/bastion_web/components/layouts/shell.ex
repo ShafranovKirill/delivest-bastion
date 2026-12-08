@@ -31,7 +31,8 @@ defmodule BastionWeb.Shell do
       path: "/operations",
       icon: "clipboard-list"
     },
-    %{id: :landing, label: "Лендинг", path: "/landing", icon: "megaphone"}
+    %{id: :landing, label: "Лендинг", path: "/landing", icon: "megaphone"},
+    %{id: :settings, label: "Настройки", path: "/settings/s3", icon: "settings"}
   ]
 
   @doc "The navigation section a route belongs to."
@@ -52,6 +53,7 @@ defmodule BastionWeb.Shell do
   defp segment_section("domains"), do: "/domains"
   defp segment_section("operations"), do: "/operations"
   defp segment_section("landing"), do: "/landing"
+  defp segment_section("settings"), do: "/settings/s3"
   defp segment_section(_), do: "/"
 
   def navigation, do: @nav

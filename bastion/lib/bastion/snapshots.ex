@@ -9,6 +9,7 @@ defmodule Bastion.Snapshots do
   @token_max_age 7200
   @stale_after_seconds 3600
 
+  def supported?(%Instance{transport: "node"}), do: false
   def supported?(%Instance{actions: actions}), do: "full_backup" in actions
 
   def get(id) do
