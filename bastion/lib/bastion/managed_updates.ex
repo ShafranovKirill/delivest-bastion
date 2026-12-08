@@ -90,14 +90,14 @@ defmodule Bastion.ManagedUpdates do
   def resolve(_), do: {:error, :invalid_release}
 
   def source_compatible?(%{base_version: base}, current), do: base == current
-  def source_compatible?(release, current), do: Releases.newer?(release.version, current)
+  def source_compatible?(_, _), do: false
 
   defp valid_base?(%{base_version: base} = release) when is_binary(base) do
     map_size(release) == 4 and Regex.match?(@version, base) and
       Releases.newer?(release.version, base)
   end
 
-  defp valid_base?(release), do: map_size(release) == 3
+  defp valid_base?(_), do: false
 
   def args(release),
     do: %{

@@ -7,6 +7,7 @@ defmodule BastionWeb.ManagedRolloutLiveTest do
   alias Bastion.ManagedRollout.Rollout
 
   @release %{
+    base_version: "1.0.0",
     version: "9.0.0",
     url:
       "https://github.com/ShafranovKirill/delivest/releases/download/v9.0.0/delivest-deploy-9.0.0.tar.gz",

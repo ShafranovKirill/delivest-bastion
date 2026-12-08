@@ -12,13 +12,17 @@ defmodule Bastion.Releases.Managed do
 
   def catalog do
     with {:ok, release} <- latest() do
-      base =
-        case upgrade_policy(release) do
-          {:ok, %{base: base, compatible?: true}} -> base
-          _ -> nil
-        end
+      case verify_upgrade(release) do
+        {:ok, verified} -> {:ok, verified}
+        {:error, _} -> {:ok, Map.put(release, :base_version, nil)}
+      end
+    end
+  end
 
-      {:ok, Map.put(release, :base_version, base)}
+  def verify_upgrade(release) do
+    case upgrade_policy(release) do
+      {:ok, %{base: base, compatible?: true}} -> {:ok, Map.put(release, :base_version, base)}
+      _ -> {:error, :no_upgrade_path}
     end
   end
 
