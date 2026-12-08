@@ -8,6 +8,7 @@ defmodule Bastion.Snapshots.Snapshot do
     belongs_to :instance, Bastion.Instances.Instance
     belongs_to :command, Bastion.Instances.Command
     belongs_to :node_operation, Bastion.Nodes.Operation
+    belongs_to :storage_profile, Bastion.BackupStorage, type: :id
     field :kind, :string, default: "full"
     field :checksum, :string
     field :release_compatibility, :map, default: %{}

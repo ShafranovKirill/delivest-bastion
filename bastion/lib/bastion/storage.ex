@@ -50,8 +50,27 @@ defmodule Bastion.Storage do
     end
   end
 
+  def check(target) do
+    key = "connection-check/" <> Ecto.UUID.generate()
+    body = :crypto.strong_rand_bytes(32)
+    url = object_path(key, target)
+
+    with :ok <- ensure_bucket(target),
+         :ok <- Req.put(request(target), url: url, body: body) |> ok() do
+      read = Req.get(request(target), url: url)
+      cleanup = delete(key, target)
+
+      case read do
+        {:ok, %{status: 200, body: ^body}} -> cleanup
+        {:ok, %{status: status}} when status in 200..299 -> {:error, :unexpected_content}
+        other -> ok(other)
+      end
+    end
+  end
+
   # The bastion creates its own bucket; an offsite bucket is made by whoever rents it.
   defp ensure_bucket(:offsite), do: :ok
+  defp ensure_bucket(target) when is_map(target), do: :ok
 
   defp ensure_bucket(target) do
     case Req.put(request(target), url: "/" <> config(target).bucket) do
@@ -70,6 +89,8 @@ defmodule Bastion.Storage do
     Req.new(
       base_url: config.url,
       retry: false,
+      redirect: false,
+      receive_timeout: 10_000,
       decode_body: false,
       aws_sigv4: [
         access_key_id: config.access_key,
@@ -82,6 +103,8 @@ defmodule Bastion.Storage do
   end
 
   defp object_path(key, target), do: "/" <> config(target).bucket <> "/" <> key
+
+  defp config(target) when is_map(target), do: target
 
   defp config(:primary) do
     Map.merge(

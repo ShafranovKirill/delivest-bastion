@@ -307,6 +307,19 @@ defmodule Bastion.SnapshotsTest do
     refute_receive {:agent_got, _}
   end
 
+  test "Node projects with the old backup action only get a Node job" do
+    {:ok, node, _token} = Bastion.Nodes.create_node("backup-node")
+    id = Ecto.UUID.generate()
+    {:ok, _placement} = Bastion.Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot", 18080)
+
+    instance = Instances.get_instance(id)
+    instance |> Ecto.Changeset.change(actions: ["full_backup"]) |> Repo.update!()
+
+    assert :ok = Snapshots.run_daily()
+    assert_enqueued(worker: ManagedSnapshots.Worker, args: %{instance_id: id})
+    refute_enqueued(worker: Snapshots.Worker, args: %{instance_id: id})
+  end
+
   test "a late agent upload cannot revive a failed snapshot", %{directory: directory} do
     instance = instance_fixture() |> bring_online()
     {snapshot, args} = start_snapshot(instance)

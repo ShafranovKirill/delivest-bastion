@@ -3,7 +3,7 @@ defmodule Bastion.ManagedSnapshots do
 
   import Ecto.Query
 
-  alias Bastion.{Alerts, Nodes, Repo, Snapshots, Storage}
+  alias Bastion.{Alerts, BackupStorage, Nodes, Repo, Snapshots, Storage}
   alias Bastion.Instances.Instance
   alias Bastion.Nodes.Operation
   alias Bastion.Snapshots.Snapshot
@@ -19,17 +19,13 @@ defmodule Bastion.ManagedSnapshots do
     do: request(instance, requested_by, "postgres")
 
   defp request(%Instance{transport: "node"} = instance, requested_by, kind) do
-    cond do
-      not Storage.configured?(:offsite) ->
-        {:error, :offsite_storage_unavailable}
+    profile = BackupStorage.current()
+    profile_id = profile && profile.id
 
-      not encryption_configured?() ->
-        {:error, :encryption_key_unavailable}
-
-      true ->
-        with :ok <- placement_ready(instance.id, kind) do
-          queue(instance, requested_by, kind)
-        end
+    with {:ok, _target} <- storage_target(profile),
+         {:ok, _secret} <- encryption_secret(profile_id),
+         :ok <- placement_ready(instance.id, kind) do
+      queue(instance, requested_by, kind, profile_id)
     end
   end
 
@@ -51,7 +47,7 @@ defmodule Bastion.ManagedSnapshots do
     end
   end
 
-  defp queue(instance, requested_by, kind) do
+  defp queue(instance, requested_by, kind, profile_id) do
     id = Ecto.UUID.generate()
     stamp = Calendar.strftime(DateTime.utc_now(), "%Y-%m-%d-%H%M")
 
@@ -63,6 +59,7 @@ defmodule Bastion.ManagedSnapshots do
       instance_id: instance.id,
       instance_name: instance.name,
       kind: kind,
+      storage_profile_id: profile_id,
       key: "managed-snapshots/#{instance.id}/#{stamp}-#{id}.#{extension}",
       requested_by: requested_by
     }
@@ -159,7 +156,7 @@ defmodule Bastion.ManagedSnapshots do
             Repo.rollback(:backup_digest_conflict)
 
           %Snapshot{status: "pending"} ->
-            case encrypt_and_store(current.key, path) do
+            case encrypt_and_store(current, path) do
               :ok ->
                 {:ok, saved} = publish(current, manifest, checksum, size)
                 saved
@@ -176,20 +173,36 @@ defmodule Bastion.ManagedSnapshots do
     )
   end
 
-  defp encryption_configured? do
-    case System.get_env("MANAGED_BACKUP_ENCRYPTION_KEY") do
-      key when is_binary(key) and byte_size(key) >= 32 -> true
-      _ -> false
+  defp storage_target(profile) do
+    with {:ok, target} <- BackupStorage.target(profile),
+         true <- Storage.configured?(target) do
+      {:ok, target}
+    else
+      _ when is_nil(profile) -> {:error, :offsite_storage_unavailable}
+      _ -> {:error, :backup_storage_unavailable}
     end
+  end
+
+  defp encryption_secret(nil) do
+    case System.get_env("MANAGED_BACKUP_ENCRYPTION_KEY") do
+      key when is_binary(key) and byte_size(key) >= 32 -> {:ok, key}
+      _ -> {:error, :encryption_key_unavailable}
+    end
+  end
+
+  defp encryption_secret(_profile_id) do
+    secret = BastionWeb.Endpoint.config(:secret_key_base)
+    {:ok, :crypto.mac(:hmac, :sha256, secret, "bastion:managed-backup:v1") |> Base.encode64()}
   end
 
   def fetch(%Snapshot{status: "ok"} = snapshot, path) do
     encrypted = path <> ".enc"
 
     try do
-      with true <- encryption_configured?(),
-           :ok <- Storage.download(snapshot.key, encrypted, :offsite),
-           :ok <- decrypt(encrypted, path),
+      with {:ok, secret} <- encryption_secret(snapshot.storage_profile_id),
+           {:ok, target} <- storage_target(snapshot.storage_profile_id),
+           :ok <- Storage.download(snapshot.key, encrypted, target),
+           :ok <- decrypt(encrypted, path, secret),
            {:ok, %{sha256: checksum}} <- Snapshots.Archive.digest(path),
            true <- checksum == snapshot.checksum do
         :ok
@@ -201,9 +214,7 @@ defmodule Bastion.ManagedSnapshots do
     end
   end
 
-  defp decrypt(encrypted, path) do
-    secret = System.fetch_env!("MANAGED_BACKUP_ENCRYPTION_KEY")
-
+  defp decrypt(encrypted, path, secret) do
     case System.cmd(
            "openssl",
            [
@@ -228,32 +239,34 @@ defmodule Bastion.ManagedSnapshots do
     end
   end
 
-  defp encrypt_and_store(key, path) do
+  defp encrypt_and_store(snapshot, path) do
     encrypted = path <> ".enc"
-    secret = System.get_env("MANAGED_BACKUP_ENCRYPTION_KEY")
 
     try do
-      case System.cmd(
-             "openssl",
-             [
-               "enc",
-               "-aes-256-cbc",
-               "-pbkdf2",
-               "-iter",
-               "200000",
-               "-salt",
-               "-in",
-               path,
-               "-out",
-               encrypted,
-               "-pass",
-               "env:DELIVEST_BACKUP_PASSPHRASE"
-             ],
-             env: [{"DELIVEST_BACKUP_PASSPHRASE", secret}],
-             stderr_to_stdout: true
-           ) do
-        {_, 0} -> Storage.put_file(key, encrypted, :offsite)
-        _ -> {:error, :backup_encryption_failed}
+      with {:ok, secret} <- encryption_secret(snapshot.storage_profile_id),
+           {:ok, target} <- storage_target(snapshot.storage_profile_id) do
+        case System.cmd(
+               "openssl",
+               [
+                 "enc",
+                 "-aes-256-cbc",
+                 "-pbkdf2",
+                 "-iter",
+                 "200000",
+                 "-salt",
+                 "-in",
+                 path,
+                 "-out",
+                 encrypted,
+                 "-pass",
+                 "env:DELIVEST_BACKUP_PASSPHRASE"
+               ],
+               env: [{"DELIVEST_BACKUP_PASSPHRASE", secret}],
+               stderr_to_stdout: true
+             ) do
+          {_, 0} -> Storage.put_file(snapshot.key, encrypted, target)
+          _ -> {:error, :backup_encryption_failed}
+        end
       end
     after
       File.rm(encrypted)
@@ -470,11 +483,13 @@ defmodule Bastion.ManagedSnapshots do
                 )
         )
 
-      if not active_use and Storage.delete(old.key, :offsite) == :ok do
+      with false <- active_use,
+           {:ok, target} <- storage_target(old.storage_profile_id),
+           :ok <- Storage.delete(old.key, target) do
         old |> Ecto.Changeset.change(status: "obsolete") |> Repo.update!()
         failures
       else
-        failures + 1
+        _ -> failures + 1
       end
     end)
   end
