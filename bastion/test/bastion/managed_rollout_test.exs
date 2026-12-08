@@ -93,6 +93,22 @@ defmodule Bastion.ManagedRolloutTest do
     refute Enum.any?(rollout.items, &(&1.instance_id == maintenance_id))
   end
 
+  test "a pinned rollout checks the base version again at dispatch" do
+    {_node, id} = installation("base-changed", 18106)
+    release = Map.put(@release, :base_version, Nodes.placement_for(id).observed_release)
+
+    assert {:ok, rollout} = ManagedRollout.start([id], id, "admin", release)
+    assert rollout.base_version == release.base_version
+
+    Nodes.placement_for(id)
+    |> Ecto.Changeset.change(observed_release: "8.0.0")
+    |> Repo.update!()
+
+    assert :ok = ManagedRollout.advance(rollout.id)
+    assert ManagedRollout.get(rollout.id).status == "paused"
+    assert Nodes.operations_for(id) == []
+  end
+
   test "a paused queue blocks a second rollout" do
     {_node, first_id} = installation("paused-first", 18104)
     {_node, second_id} = installation("paused-second", 18105)

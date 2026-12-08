@@ -72,8 +72,9 @@ defmodule Bastion.Telegram.FleetScreens do
     version =
       case version do
         :fetch ->
-          case Releases.Managed.latest() do
+          case Releases.Managed.next(state.placement && state.placement.observed_release) do
             {:ok, release} -> release.version
+            {:error, :already_current} -> state.placement.observed_release
             _ -> nil
           end
 

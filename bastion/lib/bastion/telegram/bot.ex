@@ -10,7 +10,6 @@ defmodule Bastion.Telegram.Bot do
     CrmAlerts,
     Instances,
     ManagedUpdates,
-    Releases,
     Telegram,
     Updates
   }
@@ -330,7 +329,7 @@ defmodule Bastion.Telegram.Bot do
 
   defp ask_managed_update(query, %{transport: "node"} = instance) do
     with true <- is_integer(get_in(query, ["from", "id"])),
-         {:ok, release} <- Releases.Managed.latest() do
+         {:ok, release} <- ManagedUpdates.next(instance.id) do
       token =
         Cards.confirm(%{
           instance_id: instance.id,
@@ -340,6 +339,8 @@ defmodule Bastion.Telegram.Bot do
 
       show(query, FleetScreens.confirm(instance, release, token))
     else
+      {:error, :already_current} -> answer(query, "Установлена актуальная версия")
+      {:error, :no_upgrade_path} -> answer(query, "Совместимый пакет обновления не найден")
       _ -> answer(query, "Опубликованный релиз недоступен")
     end
   end

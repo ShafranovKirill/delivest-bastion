@@ -55,7 +55,7 @@ defmodule Bastion.ManagedRollout do
              %Placement{observed_state: "running", observed_release: version, node: node}}
             when is_binary(version) ->
               if not node.maintenance and not MapSet.member?(busy, instance.id) and
-                   Bastion.Releases.newer?(release.version, version),
+                   ManagedUpdates.source_compatible?(release, version),
                  do: [instance],
                  else: []
 
@@ -87,6 +87,7 @@ defmodule Bastion.ManagedRollout do
               version: release.version,
               url: release.url,
               sha256: release.sha256,
+              base_version: release[:base_version],
               requested_by: requested_by
             }
             |> Ecto.Changeset.change()
@@ -249,6 +250,11 @@ defmodule Bastion.ManagedRollout do
 
   defp dispatch_item(rollout, item) do
     release = %{version: rollout.version, url: rollout.url, sha256: rollout.sha256}
+
+    release =
+      if rollout.base_version,
+        do: Map.put(release, :base_version, rollout.base_version),
+        else: release
 
     case queue_item(item, rollout, release) do
       {:ok, operation} ->
