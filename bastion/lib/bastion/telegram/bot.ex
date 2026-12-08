@@ -92,7 +92,8 @@ defmodule Bastion.Telegram.Bot do
          {message_id, ""} <- Integer.parse(message),
          true <- Telegram.allowed_chat?(chat_id),
          %{} = instance <- Instances.get_instance(operation.instance_id) do
-      screen = FleetScreens.instance(instance, nil, operation.args["release_version"], operation)
+      version = if operation.status == "ok", do: nil, else: operation.args["release_version"]
+      screen = FleetScreens.instance(instance, nil, version, operation)
       edit({chat_id, message_id}, screen)
     else
       _ -> :skipped
