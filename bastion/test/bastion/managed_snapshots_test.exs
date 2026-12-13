@@ -170,16 +170,22 @@ defmodule Bastion.ManagedSnapshotsTest do
   test "upload is idempotent for the same archive and rejects changed contents" do
     test_pid = self()
 
-    Req.Test.stub(Bastion.Http, fn conn ->
-      {:ok, body, conn} = Plug.Conn.read_body(conn, length: 100_000)
-      send(test_pid, {:stored, body})
-      Plug.Conn.send_resp(conn, 200, "")
+    Req.Test.stub(Bastion.Http, fn
+      %{method: "DELETE"} = conn ->
+        send(test_pid, {:deleted, conn.request_path})
+        Plug.Conn.send_resp(conn, 204, "")
+
+      conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn, length: 100_000)
+        send(test_pid, {:stored, body})
+        Plug.Conn.send_resp(conn, 200, "")
     end)
 
     id = Ecto.UUID.generate()
     node = ready_node()
     instance_id = Ecto.UUID.generate()
     {:ok, _} = Nodes.prepare_instance(node.id, instance_id, "Pilot", %{}, "pilot", 18080)
+    old = stored_full(instance_id, "predecessor", DateTime.add(DateTime.utc_now(), -86_400))
     {:ok, operation} = Nodes.queue_deferred(instance_id, "backup", "owner", %{"backup_id" => id})
 
     snapshot =
@@ -200,10 +206,13 @@ defmodule Bastion.ManagedSnapshotsTest do
       assert is_binary(saved.checksum)
       assert_receive {:stored, ciphertext}
       refute ciphertext =~ "first"
+      assert_receive {:deleted, "/offsite/managed/predecessor.enc"}
+      assert Repo.get!(Snapshot, old.id).status == "obsolete"
 
       assert {:ok, repeated} = ManagedSnapshots.store(saved, first)
       assert repeated.id == saved.id
       refute_receive {:stored, _}
+      refute_receive {:deleted, _}
 
       changed = archive(directory, instance_id, "second")
       assert {:error, :backup_digest_conflict} = ManagedSnapshots.store(saved, changed)
@@ -211,6 +220,82 @@ defmodule Bastion.ManagedSnapshotsTest do
     after
       File.rm_rf!(directory)
     end
+  end
+
+  test "a verified upload retires old full copies and retries failed deletion" do
+    node = ready_node()
+    instance_id = Ecto.UUID.generate()
+    {:ok, _} = Nodes.prepare_instance(node.id, instance_id, "Pilot", %{}, "pilot", 18080)
+    old = stored_full(instance_id, "old-full", DateTime.add(DateTime.utc_now(), -86_400))
+
+    dump =
+      instance_id
+      |> stored_full("old-dump", DateTime.add(DateTime.utc_now(), -90_000))
+      |> Ecto.Changeset.change(kind: "postgres")
+      |> Repo.update!()
+
+    id = Ecto.UUID.generate()
+    {:ok, operation} = Nodes.queue_deferred(instance_id, "backup", "owner", %{"backup_id" => id})
+
+    snapshot =
+      Repo.insert!(%Snapshot{
+        id: id,
+        instance_id: instance_id,
+        instance_name: "Pilot",
+        key: "managed/new-full.enc",
+        node_operation_id: operation.id
+      })
+
+    directory = Path.join(System.tmp_dir!(), "bastion-retention-test-#{id}")
+    on_exit(fn -> File.rm_rf!(directory) end)
+    original = archive(directory, instance_id, "full")
+    test_pid = self()
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      send(test_pid, {conn.method, conn.request_path})
+      Plug.Conn.send_resp(conn, 503, "unavailable")
+    end)
+
+    assert {:error, _} = ManagedSnapshots.store(snapshot, original)
+    assert_receive {"PUT", _}
+    refute_receive {"DELETE", _}
+    assert Repo.get!(Snapshot, old.id).status == "ok"
+
+    snapshot =
+      Snapshot
+      |> Repo.get!(id)
+      |> Ecto.Changeset.change(status: "pending", error: nil)
+      |> Repo.update!()
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      send(test_pid, {conn.method, conn.request_path})
+      status = if conn.method == "DELETE", do: 503, else: 200
+      Plug.Conn.send_resp(conn, status, "")
+    end)
+
+    assert {:ok, saved} = ManagedSnapshots.store(snapshot, original)
+    assert saved.status == "ok"
+    assert saved.error == "не удалось очистить прежние копии"
+    assert_receive {"PUT", _}
+    assert_receive {"DELETE", "/offsite/managed/old-full.enc"}
+    assert Repo.get!(Snapshot, old.id).status == "ok"
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      send(test_pid, {conn.method, conn.request_path})
+      Plug.Conn.send_resp(conn, 204, "")
+    end)
+
+    assert :ok =
+             Bastion.ManagedSnapshots.Worker.perform(%Oban.Job{
+               args: %{"prune_instance_id" => instance_id}
+             })
+
+    assert_receive {"DELETE", "/offsite/managed/old-full.enc"}
+    assert Repo.get!(Snapshot, old.id).status == "obsolete"
+    assert Repo.get!(Snapshot, dump.id).status == "ok"
+
+    assert %{id: ^id, status: "ok", error: nil, restore_checked_at: nil} =
+             ManagedSnapshots.latest(instance_id)
   end
 
   test "a local archive remains readable after switching to external S3 without an env key" do

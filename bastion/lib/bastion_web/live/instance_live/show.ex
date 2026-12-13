@@ -649,15 +649,15 @@ defmodule BastionWeb.InstanceLive.Show do
 
   def handle_event("managed_retry_prune", _, socket) do
     case socket.assigns.managed_snapshot_latest do
-      %{restore_checked_at: checked, restore_evidence: evidence, error: error} = snapshot
-      when not is_nil(checked) and not is_nil(error) ->
-        case ManagedSnapshots.confirm_restore(snapshot.id, socket.assigns.current_admin, evidence) do
-          {:ok, _} ->
+      %{instance_id: instance_id, error: error} when not is_nil(error) ->
+        case ManagedSnapshots.retry_prune(instance_id) do
+          {:ok, %{error: nil}} ->
             {:noreply,
              socket |> load_backups() |> put_flash(:info, "Очистка прежних копий повторена")}
 
-          {:error, reason} ->
-            {:noreply, put_flash(socket, :error, "Очистка не выполнена: #{inspect(reason)}")}
+          _ ->
+            {:noreply,
+             socket |> load_backups() |> put_flash(:error, "Очистка прежних копий не завершена")}
         end
 
       _ ->
