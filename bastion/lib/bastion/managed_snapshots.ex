@@ -134,6 +134,7 @@ defmodule Bastion.ManagedSnapshots do
     with {:ok, manifest} <- verify(path, snapshot),
          {:ok, %{sha256: checksum, size: size}} <- Snapshots.Archive.digest(path),
          {:ok, saved} <- store_verified(snapshot, path, manifest, checksum, size) do
+      saved = rotate_after_upload(saved)
       broadcast(saved)
       {:ok, saved}
     else
@@ -142,6 +143,28 @@ defmodule Bastion.ManagedSnapshots do
         {:error, reason}
     end
   end
+
+  defp rotate_after_upload(%Snapshot{kind: "full"} = saved) do
+    case retry_prune(saved.instance_id) do
+      {:ok, %Snapshot{id: id, error: nil} = latest} when id == saved.id ->
+        latest
+
+      {:ok, %Snapshot{error: nil}} ->
+        saved
+
+      result ->
+        %{prune_instance_id: saved.instance_id}
+        |> Bastion.ManagedSnapshots.Worker.new(schedule_in: 60)
+        |> Oban.insert()
+
+        case result do
+          {:ok, %Snapshot{id: id} = latest} when id == saved.id -> latest
+          _ -> saved
+        end
+    end
+  end
+
+  defp rotate_after_upload(saved), do: saved
 
   defp store_verified(snapshot, path, manifest, checksum, size) do
     Repo.transaction(
@@ -357,14 +380,18 @@ defmodule Bastion.ManagedSnapshots do
     do: fail_pending(snapshot.id, "метаданные дампа не совпали с загруженным файлом")
 
   def latest(instance_id, kind \\ "full") do
-    Repo.one(
-      from s in Snapshot,
-        where:
-          s.instance_id == ^instance_id and s.kind == ^kind and
-            not is_nil(s.node_operation_id) and s.status == "ok",
-        order_by: [desc: s.finished_at],
-        limit: 1
-    )
+    instance_id
+    |> successful_snapshots(kind)
+    |> limit(1)
+    |> Repo.one()
+  end
+
+  defp successful_snapshots(instance_id, kind) do
+    from s in Snapshot,
+      where:
+        s.instance_id == ^instance_id and s.kind == ^kind and
+          not is_nil(s.node_operation_id) and s.status == "ok",
+      order_by: [desc: s.finished_at, desc: s.inserted_at, desc: s.id]
   end
 
   def last_drill(instance_id) do
@@ -439,15 +466,8 @@ defmodule Bastion.ManagedSnapshots do
 
       case result do
         {:ok, snapshot} ->
-          failures = prune_verified_predecessors(snapshot)
-
-          snapshot =
-            snapshot
-            |> Ecto.Changeset.change(
-              error: if(failures == 0, do: nil, else: "не удалось очистить прежние копии")
-            )
-            |> Repo.update!()
-
+          {:ok, latest} = retry_prune(snapshot.instance_id)
+          snapshot = if latest && latest.id == snapshot.id, do: latest, else: snapshot
           broadcast(snapshot)
           {:ok, snapshot}
 
@@ -459,15 +479,30 @@ defmodule Bastion.ManagedSnapshots do
 
   def confirm_restore(_, _, _), do: {:error, :restore_evidence_required}
 
-  defp prune_verified_predecessors(snapshot) do
-    Repo.all(
-      from s in Snapshot,
-        where:
-          s.instance_id == ^snapshot.instance_id and s.kind == "full" and
-            not is_nil(s.node_operation_id) and
-            s.status == "ok" and s.id != ^snapshot.id and s.inserted_at < ^snapshot.inserted_at
+  def retry_prune(instance_id) do
+    Repo.transaction(
+      fn ->
+        Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", [instance_id])
+
+        case instance_id |> successful_snapshots("full") |> Repo.all() do
+          [snapshot | predecessors] ->
+            failures = prune_predecessors(predecessors)
+            error = if failures == 0, do: nil, else: "не удалось очистить прежние копии"
+
+            snapshot
+            |> Ecto.Changeset.change(error: error)
+            |> Repo.update!()
+
+          [] ->
+            nil
+        end
+      end,
+      timeout: 900_000
     )
-    |> Enum.reduce(0, fn old, failures ->
+  end
+
+  defp prune_predecessors(predecessors) do
+    Enum.reduce(predecessors, 0, fn old, failures ->
       active_use =
         Repo.exists?(
           from o in Operation,

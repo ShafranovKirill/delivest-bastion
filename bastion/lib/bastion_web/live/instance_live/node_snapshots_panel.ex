@@ -91,10 +91,7 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
         {@managed_snapshot_latest.error}
       </p>
       <button
-        :if={
-          @managed_snapshot_latest && @managed_snapshot_latest.restore_checked_at &&
-            @managed_snapshot_latest.error
-        }
+        :if={@managed_snapshot_latest && @managed_snapshot_latest.error}
         type="button"
         class="bs-button bs-button-outline"
         phx-click="managed_retry_prune"
@@ -131,7 +128,7 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
             type="submit"
             class="bs-button bs-button-outline"
             data-action-key={@managed_snapshot_latest.id}
-            data-action-confirm="Подтвердить фактически выполненное восстановление этой копии? После отметки предыдущая копия может быть удалена по политике хранения."
+            data-action-confirm="Подтвердить фактически выполненное восстановление этой копии?"
           >
             Подтвердить проверку восстановления
           </button>
