@@ -1,34 +1,57 @@
 <div class="hero-preview" aria-label="Сайт Delivest на компьютере и телефоне" role="group">
-  <button class="shot preview-desktop" type="button" data-enlarge="desktop" aria-label="Увеличить экран сайта">
+  <button class="shot preview-desktop" type="button" data-enlarge="desktop" data-enlarge-src="/franchise/desktop-light.webp" aria-label="Увеличить экран сайта">
     <img
-      src="/franchise/desktop-light.webp"
+      src="/franchise/desktop-light-336.webp"
+      srcset="/franchise/desktop-light-336.webp 336w, /franchise/desktop-light-672.webp 672w, /franchise/desktop-light.webp 1049w"
+      sizes="(max-width: 760px) 84vw, (max-width: 1280px) 41vw, 540px"
       alt="Витрина ресторана с меню и корзиной"
       width="1049"
       height="651"
+      fetchpriority="low"
       decoding="async"
     />
   </button>
-  <button class="shot preview-mobile" type="button" data-enlarge="mobile-menu" aria-label="Увеличить экран телефона">
+  <button class="shot preview-mobile" type="button" data-enlarge="mobile-menu" data-enlarge-src="/franchise/mobile-menu.webp" aria-label="Увеличить экран телефона">
+    <span class="preview-fallback" aria-hidden="true">Экран</span>
     <img
-      src="/franchise/mobile-menu.webp"
+      src="/franchise/mobile-menu-96.webp"
+      srcset="/franchise/mobile-menu-96.webp 96w, /franchise/mobile-menu-176.webp 176w, /franchise/mobile-menu.webp 369w"
+      sizes="(max-width: 760px) 22vw, (max-width: 1280px) 11vw, 144px"
       alt="Меню ресторана на телефоне"
       width="369"
       height="806"
       loading="lazy"
+      fetchpriority="low"
       decoding="async"
     />
   </button>
 </div>
 
 <style>
-  .hero-preview { position: relative; min-width: 0; padding: 9% 9% 9% 0; }
+  .hero-preview {
+    --preview-border: clamp(3px, .7vw, 8px);
+    position: relative;
+    display: grid;
+    grid-template-areas: "screen";
+    min-width: 0;
+    padding: 9% 9% 9% 0;
+  }
+  /* Reserve the screen during streamed HTML parsing, before its button and image exist. */
+  .hero-preview::before {
+    content: "";
+    grid-area: screen;
+    box-sizing: content-box;
+    width: calc(100% - 2 * var(--preview-border));
+    aspect-ratio: 1049 / 651;
+    border: var(--preview-border) solid transparent;
+  }
   .hero-preview .shot {
-    border: clamp(3px, .7vw, 8px) solid #3c2125;
+    border: var(--preview-border) solid #3c2125;
     background: #efe2d9;
     box-shadow: 0 12px 32px #420a1728;
     overflow: hidden;
   }
-  .preview-desktop { width: 100%; border-radius: 12px; }
+  .preview-desktop { grid-area: screen; width: 100%; border-radius: 12px; }
   .preview-desktop img { aspect-ratio: 1049 / 651; }
   .hero-preview .preview-mobile {
     position: absolute;
@@ -37,5 +60,13 @@
     width: 24%;
     border-radius: clamp(10px, 1.7vw, 23px);
   }
-  .preview-mobile img { aspect-ratio: 369 / 806; }
+  .preview-fallback {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: #3c2125;
+    font-size: clamp(12px, 2vw, 16px);
+  }
+  .preview-mobile img { position: relative; aspect-ratio: 369 / 806; font-size: 0; }
 </style>

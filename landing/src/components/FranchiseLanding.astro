@@ -46,7 +46,7 @@ const mark = logo
       const image = button.querySelector('img');
       if (!image) return;
       trigger = button;
-      dialogImage.src = image.currentSrc || image.src;
+      dialogImage.src = button.dataset.enlargeSrc || image.currentSrc || image.src;
       dialogImage.alt = image.alt;
       dialog.showModal();
     });
@@ -55,5 +55,10 @@ const mark = logo
   dialog.addEventListener('click', event => {
     if (event.target === dialog) dialog.close();
   });
-  dialog.addEventListener('close', () => trigger?.focus({ preventScroll: true }));
+  dialog.addEventListener('close', () => {
+    const active = document.activeElement;
+    if (!dialog.open && (active === document.body || dialog.contains(active))) {
+      trigger?.focus({ preventScroll: true });
+    }
+  });
 </script>
