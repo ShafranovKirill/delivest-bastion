@@ -2,6 +2,7 @@ defmodule Bastion.ManagedReleaseSelectionTest do
   use ExUnit.Case, async: true
 
   alias Bastion.Releases.Managed
+  alias Bastion.{ManagedUpdates, Nodes}
 
   @prefix "/repos/ShafranovKirill/delivest/releases"
 
@@ -12,7 +13,52 @@ defmodule Bastion.ManagedReleaseSelectionTest do
     assert {:ok, %{version: "1.27.0", base_version: "1.26.0"}} = Managed.next("1.26.0")
     assert {:ok, %{version: "1.27.1", base_version: "1.27.0"}} = Managed.next("1.27.0")
     assert {:error, :already_current} = Managed.next("1.27.1")
+    assert {:error, :already_current} = Managed.next("1.28.0")
     assert {:ok, %{version: "1.27.1", base_version: "1.27.0"}} = Managed.latest_upgrade()
+  end
+
+  test "release resolution and the node command validate the same stable package syntax" do
+    version = "1.2.3"
+
+    url =
+      "https://github.com/ShafranovKirill/delivest/releases/download/v1.2.3/delivest-deploy-1.2.3.tar.gz"
+
+    sha = String.duplicate("d", 64)
+    instance_id = Ecto.UUID.generate()
+
+    release = %{version: version, url: url, sha256: sha, base_version: "1.2.2"}
+    assert {:ok, ^release} = ManagedUpdates.resolve(release)
+
+    invalid_versions =
+      for invalid <- ["1.2.3-rc.1", "1.2.3+build", "1.2", "01.2.3"] do
+        %{release | version: invalid, url: String.replace(url, version, invalid)}
+      end
+
+    invalid_packages = [
+      %{release | url: String.replace(url, "github.com", "github.com:444")},
+      %{release | url: String.replace(url, "delivest-deploy-1.2.3", "delivest-deploy-1.2.2")},
+      %{release | url: url <> "?download=1"},
+      %{release | url: url <> "#archive"},
+      %{release | sha256: "bad"}
+    ]
+
+    for invalid <- invalid_versions ++ invalid_packages do
+      assert {:error, :invalid_release} = ManagedUpdates.resolve(invalid)
+
+      assert {:error, :invalid_action_or_args} =
+               Nodes.queue_deferred(
+                 instance_id,
+                 "instance_update",
+                 "owner",
+                 ManagedUpdates.args(invalid)
+               )
+    end
+
+    assert {:error, :invalid_release} = ManagedUpdates.resolve(Map.put(release, :extra, true))
+    args = ManagedUpdates.args(release) |> Map.put("extra", true)
+
+    assert {:error, :invalid_action_or_args} =
+             Nodes.queue_deferred(instance_id, "instance_update", "owner", args)
   end
 
   @tag :tmp_dir

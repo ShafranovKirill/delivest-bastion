@@ -74,7 +74,11 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, placement} =
       Bastion.Nodes.prepare_instance(node.id, id, "Mobile Pilot", %{}, "mobile-pilot", 20_080)
 
-    placement = placement |> Ecto.Changeset.change(state: "active") |> Bastion.Repo.update!()
+    placement =
+      placement
+      |> Ecto.Changeset.change(state: "active", observed_at: DateTime.utc_now())
+      |> Bastion.Repo.update!()
+
     Bastion.MobileRegistry.observe(id, placement.id, %{"status" => "unavailable"})
 
     {:ok, view, _} = live(log_in(conn), ~p"/instances/#{id}?tab=settings")
@@ -93,6 +97,12 @@ defmodule BastionWeb.InstanceLiveTest do
     assert {:ok, :accepted} = Bastion.MobileRegistry.receive_snapshot(node.id, snapshot)
     send(view.pid, :nodes_updated)
     assert has_element?(view, "#mobile-registry-empty", "Регистраций нет")
+
+    Bastion.MobileRegistry.observe(id, placement.id, %{"status" => "unavailable"})
+    placement |> Ecto.Changeset.change(observed_at: nil) |> Bastion.Repo.update!()
+    send(view.pid, :nodes_updated)
+    assert has_element?(view, "#mobile-registry-status", "Устарел")
+    assert has_element?(view, "#mobile-registry-empty", "В последнем снимке регистраций не было")
   end
 
   test "pages require a login", %{conn: conn} do

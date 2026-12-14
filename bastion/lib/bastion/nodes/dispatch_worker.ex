@@ -4,6 +4,7 @@ defmodule Bastion.Nodes.DispatchWorker do
   @impl true
   def perform(_job) do
     Bastion.Nodes.mark_stale_unknown()
+    Bastion.Nodes.Finalization.recover_pending()
 
     for node <- Bastion.Nodes.list_nodes(),
         operation <- Bastion.Nodes.pending_operations(node.id) do

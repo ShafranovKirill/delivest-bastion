@@ -4,6 +4,7 @@ defmodule Bastion.Domains do
   alias Bastion.Domains.{Binding, Domain}
   alias Bastion.Repo
   alias Bastion.Nodes
+  alias Bastion.Nodes.Operation
 
   def list_domains,
     do: Repo.all(from d in Domain, preload: [bindings: [:instance]], order_by: [asc: d.hostname])
@@ -430,21 +431,18 @@ defmodule Bastion.Domains do
           result: result
         } = operation
       ) do
-    case Repo.get(Binding, args["binding_id"]) do
-      %Binding{active_operation_id: id} = binding when id == operation.id ->
-        binding
-        |> Ecto.Changeset.change(
-          state: "error",
-          failure_reason: result["reason"] || "Не удалось подготовить HTTPS",
-          next_step: "Исправьте причину и повторите"
-        )
-        |> Repo.update()
+    reason =
+      case result["reason"] do
+        "https_unverified" -> "HTTPS проверка не прошла"
+        reason -> reason || "Не удалось подготовить HTTPS"
+      end
 
-        set_domain_state(binding.domain_id, "error")
-
-      _ ->
-        :ok
-    end
+    finish_failed_operation(
+      operation.id,
+      args["binding_id"],
+      reason,
+      "Проверьте сертификат и маршрут"
+    )
   end
 
   def complete_operation(
@@ -455,24 +453,45 @@ defmodule Bastion.Domains do
           result: result
         } = operation
       ) do
-    case Repo.get(Binding, args["binding_id"]) do
-      %Binding{active_operation_id: id} = binding when id == operation.id ->
-        binding
-        |> Ecto.Changeset.change(
-          state: "error",
-          failure_reason: result["reason"] || "Не удалось освободить адрес",
-          next_step: "Проверьте маршрут и повторите"
-        )
-        |> Repo.update()
+    reason =
+      case result["reason"] do
+        "release_unconfirmed" -> "Освобождение адреса не подтверждено"
+        reason -> reason || "Не удалось освободить адрес"
+      end
 
-        set_domain_state(binding.domain_id, "error")
-
-      _ ->
-        :ok
-    end
+    finish_failed_operation(
+      operation.id,
+      args["binding_id"],
+      reason,
+      "Проверьте маршрут и повторите"
+    )
   end
 
   def complete_operation(_), do: :ok
+
+  defp finish_failed_operation(operation_id, binding_id, reason, next_step) do
+    Repo.transaction(fn ->
+      binding =
+        Repo.one(
+          from b in Binding,
+            where: b.id == ^binding_id and b.active_operation_id == ^operation_id,
+            lock: "FOR UPDATE"
+        )
+
+      if binding do
+        binding
+        |> Ecto.Changeset.change(
+          state: "error",
+          active_operation_id: nil,
+          failure_reason: reason,
+          next_step: next_step
+        )
+        |> Repo.update!()
+
+        set_domain_state(binding.domain_id, "error")
+      end
+    end)
+  end
 
   defp do_complete_release(
          %Bastion.Nodes.Operation{args: args, instance_id: instance_id, result: result} =
@@ -517,8 +536,7 @@ defmodule Bastion.Domains do
            binding.instance_id == instance_id and binding.state in ~w(preparing_https checking) and
              binding.active_operation_id == operation.id,
          true <- binding.domain.hostname == args["hostname"],
-         %{revision: revision} <- Nodes.placement_for(instance_id),
-         true <- revision == operation.placement_revision,
+         :ok <- if(Nodes.deliverable?(operation), do: :ok, else: {:error, :stale_placement}),
          true <-
            result["verified"] == true and result["binding_id"] == binding.id and
              result["hostname"] == binding.domain.hostname,
@@ -529,14 +547,22 @@ defmodule Bastion.Domains do
              args["expected_addresses"],
              binding.purpose
            ) do
-      outcome =
-        Repo.transaction(fn ->
-          current = Repo.one!(from b in Binding, where: b.id == ^binding.id, lock: "FOR UPDATE")
+      Repo.transaction(fn ->
+        current = Repo.one!(from b in Binding, where: b.id == ^binding.id, lock: "FOR UPDATE")
 
-          if current.active_operation_id != operation.id or
-               current.state not in ~w(preparing_https checking),
-             do: Repo.rollback(:stale_operation)
+        if current.active_operation_id != operation.id or current.instance_id != instance_id or
+             current.domain_id != binding.domain_id or
+             current.state not in ~w(preparing_https checking),
+           do: Repo.rollback(:stale_operation)
 
+        unless Repo.exists?(
+                 from o in Operation.on_current_placement(),
+                   where: o.id == ^operation.id and o.status == "ok",
+                   lock: "FOR SHARE"
+               ),
+               do: Repo.rollback(:stale_placement)
+
+        updated =
           current
           |> Ecto.Changeset.change(
             state: "connected",
@@ -552,29 +578,13 @@ defmodule Bastion.Domains do
             next_step: nil
           )
           |> Repo.update!()
-        end)
 
-      if match?({:ok, _}, outcome), do: set_domain_state(binding.domain_id, "connected")
-      outcome
+        set_domain_state(current.domain_id, "connected")
+        updated
+      end)
     else
-      _ ->
-        case Repo.get(Binding, args["binding_id"]) do
-          %Binding{active_operation_id: id} = binding when id == operation.id ->
-            binding
-            |> Ecto.Changeset.change(
-              state: "error",
-              failure_reason: "HTTPS проверка не прошла",
-              next_step: "Проверьте сертификат и маршрут"
-            )
-            |> Repo.update()
-
-            set_domain_state(binding.domain_id, "error")
-
-          _ ->
-            :ok
-        end
-
-        {:error, :https_unverified}
+      {:error, :stale_placement} = error -> error
+      _ -> {:error, :https_unverified}
     end
   end
 

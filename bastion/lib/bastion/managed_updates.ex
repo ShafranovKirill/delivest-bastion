@@ -8,9 +8,6 @@ defmodule Bastion.ManagedUpdates do
   alias Bastion.Nodes.{Operation, Placement}
   alias Bastion.Releases.Managed
 
-  @version ~r/\A\d+\.\d+\.\d+\z/
-  @sha ~r/\A[0-9a-f]{64}\z/
-
   def start(instance_id, requested_by, request_key \\ nil, release \\ nil) do
     with :ok <- validate_key(request_key),
          {:ok, id} <- Ecto.UUID.cast(instance_id),
@@ -78,13 +75,9 @@ defmodule Bastion.ManagedUpdates do
 
   def resolve(%{version: version, url: url, sha256: sha} = release)
       when is_binary(version) and is_binary(url) and is_binary(sha) do
-    expected =
-      "https://github.com/ShafranovKirill/delivest/releases/download/v#{version}/delivest-deploy-#{version}.tar.gz"
-
-    if Regex.match?(@version, version) and Regex.match?(@sha, sha) and url == expected and
-         valid_base?(release),
-       do: {:ok, release},
-       else: {:error, :invalid_release}
+    if Managed.valid_package?(version, url, sha) and valid_base?(release),
+      do: {:ok, release},
+      else: {:error, :invalid_release}
   end
 
   def resolve(_), do: {:error, :invalid_release}
@@ -93,7 +86,7 @@ defmodule Bastion.ManagedUpdates do
   def source_compatible?(_, _), do: false
 
   defp valid_base?(%{base_version: base} = release) when is_binary(base) do
-    map_size(release) == 4 and Regex.match?(@version, base) and
+    map_size(release) == 4 and Managed.stable_version?(base) and
       Releases.newer?(release.version, base)
   end
 

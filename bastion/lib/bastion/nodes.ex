@@ -2,7 +2,8 @@ defmodule Bastion.Nodes do
   import Ecto.Query
 
   alias Bastion.Instances.Instance
-  alias Bastion.Nodes.{MetricSample, Node, Operation, Placement, SshInstaller}
+  alias Bastion.Nodes.{Finalization, MetricSample, Node, Operation, Placement, SshInstaller}
+  alias Bastion.Releases.Managed
   alias Bastion.Repo
 
   @actions ~w(status start stop diagnostics backup backup_database instance_delete instance_update domain_prepare domain_release instance_create instance_cleanup domain_activate domain_rollback)
@@ -195,25 +196,21 @@ defmodule Bastion.Nodes do
 
   def pending_operations(node_id) do
     Repo.all(
-      from o in Operation,
+      from o in Operation.on_current_placement(),
         where:
           o.node_id == ^node_id and o.status in ^@deliverable and o.action != "provision_node",
-        order_by: [asc: o.inserted_at]
+        order_by: [asc: o.inserted_at, asc: o.id]
     )
-    |> Enum.filter(&deliverable?/1)
   end
 
   def deliverable?(%Operation{instance_id: nil}), do: false
 
   def deliverable?(%Operation{} = operation) do
     Repo.exists?(
-      from p in Placement,
+      from p in placement_target(operation),
         join: i in Instance,
         on: i.id == p.instance_id,
-        where:
-          p.id == ^operation.placement_id and p.node_id == ^operation.node_id and
-            p.revision == ^operation.placement_revision and p.state == "active" and
-            i.transport == "node"
+        where: i.transport == "node"
     )
   end
 
@@ -782,16 +779,11 @@ defmodule Bastion.Nodes do
 
   defp valid_args?(action, args) when action in ~w(status start stop diagnostics), do: args == %{}
 
-  defp valid_args?("instance_update", args) when is_map(args) do
-    version = args["release_version"]
-
-    Map.keys(args) |> Enum.sort() == ~w(release_sha256 release_url release_version) and
-      is_binary(version) and Regex.match?(~r/\A\d+\.\d+\.\d+\z/, version) and
-      args["release_url"] ==
-        "https://github.com/ShafranovKirill/delivest/releases/download/v#{version}/delivest-deploy-#{version}.tar.gz" and
-      is_binary(args["release_sha256"]) and
-      Regex.match?(~r/\A[0-9a-f]{64}\z/, args["release_sha256"])
-  end
+  defp valid_args?(
+         "instance_update",
+         %{"release_version" => version, "release_url" => url, "release_sha256" => sha} = args
+       ),
+       do: map_size(args) == 3 and Managed.valid_package?(version, url, sha)
 
   defp valid_args?(action, %{"backup_id" => id} = args) when action in ~w(backup backup_database),
     do: map_size(args) == 1 and match?({:ok, _}, Ecto.UUID.cast(id))
@@ -900,6 +892,10 @@ defmodule Bastion.Nodes do
                 is_nil(placement.observed_release)),
            do: Repo.rollback(:installation_not_ready)
 
+        if action == "instance_update" and
+             not Bastion.Releases.newer?(args["release_version"], placement.observed_release),
+           do: Repo.rollback(:not_newer)
+
         if action == "instance_cleanup" and args["confirm_instance_id"] != instance.id,
           do: Repo.rollback(:instance_mismatch)
 
@@ -995,60 +991,21 @@ defmodule Bastion.Nodes do
              !(operation.action == "instance_delete" && operation.status == "ok"),
            do: Repo.rollback(:stale_placement)
 
-        operation = transition(operation, event, payload)
+        updated = transition(operation, event, payload)
 
-        if event == "command_result" and operation.action == "instance_delete" and
-             operation.status == "ok" do
-          if operation.result["deleted"] != true or
-               operation.result["instance_id"] != operation.instance_id,
-             do: Repo.rollback(:invalid_delete_result)
-
-          Repo.update_all(
-            from(p in Placement,
-              where: p.id == ^operation.placement_id and p.state == "active"
-            ),
-            set: [state: "retired"]
-          )
+        if event == "command_result" and
+             (operation.status != updated.status or operation.progress != updated.progress) do
+          apply_result(updated)
+          Finalization.enqueue!(updated)
         end
 
-        if event == "command_result" and operation.action == "instance_update" and
-             operation.status == "ok" do
-          version = operation.result["release_version"]
-
-          if version != operation.args["release_version"],
-            do: Repo.rollback(:invalid_update_result)
-
-          Repo.update_all(
-            from(p in Placement, where: p.id == ^operation.placement_id and p.state == "active"),
-            set: [observed_release: version, observed_at: DateTime.utc_now()]
-          )
-
-          Repo.update_all(
-            from(i in Instance, where: i.id == ^operation.instance_id),
-            set: [desired_release: version]
-          )
-        end
-
-        operation
+        updated
       end)
 
     case result do
       {:ok, operation} ->
         if event == "command_result" and operation.action in ~w(backup backup_database),
           do: Bastion.ManagedSnapshots.operation_finished(operation)
-
-        if event == "command_result" and operation.action in ~w(domain_prepare domain_release) do
-          %{operation_id: operation.id}
-          |> Bastion.Domains.FinalizeWorker.new()
-          |> Oban.insert()
-        end
-
-        if event == "command_result" and
-             operation.action in ~w(instance_create domain_activate domain_rollback) do
-          %{operation_id: operation.id}
-          |> Bastion.ManagedInstances.FinalizeWorker.new()
-          |> Oban.insert()
-        end
 
         if operation.action == "instance_update" do
           Phoenix.PubSub.broadcast(
@@ -1064,6 +1021,56 @@ defmodule Bastion.Nodes do
       error ->
         error
     end
+  end
+
+  defp apply_result(%Operation{action: "instance_delete", status: "ok"} = operation) do
+    if operation.result["deleted"] != true or
+         operation.result["instance_id"] != operation.instance_id,
+       do: Repo.rollback(:invalid_delete_result)
+
+    case Repo.update_all(placement_target(operation), set: [state: "retired"]) do
+      {1, _} -> :ok
+      _ -> Repo.rollback(:stale_placement)
+    end
+  end
+
+  defp apply_result(%Operation{action: "instance_update", status: "ok"} = operation) do
+    version = operation.result["release_version"]
+
+    if version != operation.args["release_version"],
+      do: Repo.rollback(:invalid_update_result)
+
+    instance =
+      Repo.one!(from i in Instance, where: i.id == ^operation.instance_id, lock: "FOR UPDATE")
+
+    if instance.transport != "node", do: Repo.rollback(:stale_placement)
+
+    placement =
+      Repo.one(from p in placement_target(operation), lock: "FOR UPDATE") ||
+        Repo.rollback(:stale_placement)
+
+    if placement.observed_release == version or
+         Bastion.Releases.newer?(version, placement.observed_release) do
+      placement
+      |> Ecto.Changeset.change(observed_release: version, observed_at: DateTime.utc_now())
+      |> Repo.update!()
+
+      if Bastion.Releases.newer?(version, instance.desired_release) do
+        instance
+        |> Ecto.Changeset.change(desired_release: version)
+        |> Repo.update!()
+      end
+    end
+  end
+
+  defp apply_result(_operation), do: :ok
+
+  defp placement_target(operation) do
+    from p in Placement,
+      where:
+        p.id == ^operation.placement_id and p.state == "active" and
+          p.revision == ^operation.placement_revision and p.node_id == ^operation.node_id and
+          p.instance_id == ^operation.instance_id
   end
 
   def store_bootstrap_credentials(node_id, %{

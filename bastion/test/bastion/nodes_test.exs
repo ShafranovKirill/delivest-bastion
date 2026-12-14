@@ -132,6 +132,100 @@ defmodule Bastion.NodesTest do
     assert {:error, :invalid_heartbeat} = Nodes.record_heartbeat(node.id, %{"sampled_at" => nil})
   end
 
+  test "reconnect checks all current placements in one query" do
+    {:ok, node, _} = Nodes.create_node("reconnect")
+    {:ok, other, _} = Nodes.create_node("other")
+
+    operations =
+      for n <- 1..30 do
+        id = Ecto.UUID.generate()
+
+        {:ok, placement} =
+          Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot-#{n}", 18_080 + n)
+
+        {:ok, operation} = Nodes.queue(id, "stop", "owner")
+        {operation, placement}
+      end
+
+    [{valid, _}, {older, _}, {_moved, placement}, {superseded, _}, {legacy, _} | _] = operations
+
+    placement |> Ecto.Changeset.change(node_id: other.id) |> Repo.update!()
+    superseded |> Ecto.Changeset.change(placement_revision: 0) |> Repo.update!()
+
+    Bastion.Instances.get_instance(legacy.instance_id)
+    |> Ecto.Changeset.change(transport: "agent")
+    |> Repo.update!()
+
+    valid |> Ecto.Changeset.change(inserted_at: ~U[2026-01-02 00:00:00.000000Z]) |> Repo.update!()
+    older |> Ecto.Changeset.change(inserted_at: ~U[2026-01-01 00:00:00.000000Z]) |> Repo.update!()
+
+    handler = {__MODULE__, make_ref()}
+
+    :telemetry.attach(
+      handler,
+      [:bastion, :repo, :query],
+      fn _, _, _, caller -> if self() == caller, do: send(caller, :placement_query) end,
+      self()
+    )
+
+    try do
+      pending = Nodes.pending_operations(node.id)
+      assert [%{id: older_id}, %{id: valid_id} | _] = pending
+      assert {older_id, valid_id} == {older.id, valid.id}
+      assert length(pending) == 27
+      assert_receive :placement_query
+      refute_received :placement_query
+    after
+      :telemetry.detach(handler)
+    end
+  end
+
+  test "late or repeated update results cannot overwrite a newer completed update" do
+    {:ok, node, _} = Nodes.create_node("update")
+    id = Ecto.UUID.generate()
+    {:ok, placement} = Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot", 18_080)
+
+    placement
+    |> Ecto.Changeset.change(observed_state: "running", observed_release: "7.0.0")
+    |> Repo.update!()
+
+    [first, _] =
+      for version <- ["8.0.0", "9.0.0"] do
+        args = %{
+          "release_url" =>
+            "https://github.com/ShafranovKirill/delivest/releases/download/v#{version}/delivest-deploy-#{version}.tar.gz",
+          "release_sha256" => String.duplicate("a", 64),
+          "release_version" => version
+        }
+
+        assert {:ok, operation} = Nodes.queue_deferred(id, "instance_update", "owner", args)
+
+        assert {:ok, %{status: "ok"}} =
+                 Nodes.update_operation(node.id, operation.id, "command_result", %{
+                   "status" => "ok",
+                   "result" => %{"release_version" => version}
+                 })
+
+        operation
+      end
+
+    observed_at = Nodes.placement_for(id).observed_at
+    payload = %{"status" => "ok", "result" => %{"release_version" => "8.0.0"}}
+
+    assert {:ok, %{status: "ok"}} =
+             Nodes.update_operation(node.id, first.id, "command_result", payload)
+
+    assert %{observed_release: "9.0.0", observed_at: ^observed_at} = Nodes.placement_for(id)
+    assert Bastion.Instances.get_instance(id).desired_release == "9.0.0"
+
+    placement |> Ecto.Changeset.change(revision: placement.revision + 1) |> Repo.update!()
+
+    assert {:error, :stale_placement} =
+             Nodes.update_operation(node.id, first.id, "command_result", payload)
+
+    assert Bastion.Instances.get_instance(id).desired_release == "9.0.0"
+  end
+
   test "managed site health uses independent public check when Agent has no heartbeat" do
     {:ok, node, _} = Nodes.create_node("pilot")
     instance_id = Ecto.UUID.generate()

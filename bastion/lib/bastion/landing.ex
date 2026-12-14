@@ -1,7 +1,7 @@
 defmodule Bastion.Landing do
   import Ecto.Query
   alias Bastion.Repo
-  alias Bastion.Landing.{Settings, Event, Lead}
+  alias Bastion.Landing.{Settings, Event, Lead, LeadNotification}
 
   @attribution ~w(utm_source utm_medium utm_campaign utm_content utm_term yclid referrer)
   @events ~w(page_view lead_open lead_success contact_telegram contact_vk contact_phone)
@@ -88,26 +88,41 @@ defmodule Bastion.Landing do
          true <- byte_size(data["contact"]) >= 5 do
       changeset = Lead.changeset(%Lead{}, Map.put(data, "attribution", attribution(attrs)))
 
-      case Repo.insert(changeset,
-             on_conflict: :nothing,
-             conflict_target: :request_id,
-             returning: true
-           ) do
-        {:ok, %Lead{id: nil}} ->
-          {:ok, Repo.get_by!(Lead, request_id: data["request_id"])}
-
-        {:ok, lead} ->
-          _ = Bastion.Landing.LeadNotification.new(%{lead_id: lead.id}) |> Oban.insert()
-          {:ok, lead}
-
-        error ->
-          error
-      end
+      Repo.transaction(fn -> insert_lead(changeset, data["request_id"]) end)
     else
       false -> {:error, :invalid_or_disabled}
       error -> error
     end
   end
+
+  defp insert_lead(changeset, request_id) do
+    case Repo.insert(changeset,
+           on_conflict: :nothing,
+           conflict_target: :request_id,
+           returning: true
+         ) do
+      {:ok, %Lead{id: nil}} ->
+        Repo.get_by!(Lead, request_id: request_id)
+
+      {:ok, lead} ->
+        case LeadNotification.capture_recipients(lead) do
+          :ok -> lead
+          {:error, reason} -> Repo.rollback(reason)
+        end
+
+      {:error, reason} ->
+        Repo.rollback(reason)
+    end
+  end
+
+  def get_lead(id) when is_binary(id) do
+    case Integer.parse(id) do
+      {id, ""} when id in 1..9_223_372_036_854_775_807 -> Repo.get(Lead, id)
+      _ -> nil
+    end
+  end
+
+  def get_lead(_), do: nil
 
   def list_leads(period \\ "7") do
     since = period_start(period)

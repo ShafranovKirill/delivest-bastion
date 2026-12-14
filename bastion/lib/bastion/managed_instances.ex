@@ -287,11 +287,11 @@ defmodule Bastion.ManagedInstances do
         )
         |> Repo.update!()
 
+      enqueue!(operation.id)
       {placement, operation, proof}
     end)
     |> case do
       {:ok, {_placement, operation, proof}} ->
-        enqueue(operation.id)
         {:ok, operation, proof}
 
       {:error, {:replay, operation}} ->
@@ -337,10 +337,15 @@ defmodule Bastion.ManagedInstances do
              limit: 1
          ) do
       %Operation{status: "waiting_external"} = operation ->
-        if operation.progress["stage"] in ~w(waiting_dns dns_error),
-          do: enqueue(operation.id)
+        Repo.transaction(fn ->
+          case operation.progress["stage"] do
+            stage when stage in ~w(waiting_dns dns_error) -> enqueue!(operation.id)
+            "verifying" -> Bastion.Nodes.Finalization.enqueue!(operation)
+            _ -> :ok
+          end
 
-        {:ok, operation}
+          operation
+        end)
 
       %Operation{status: status} = operation when status in ~w(pending running unknown) ->
         Nodes.dispatch_operation(operation)
@@ -350,23 +355,29 @@ defmodule Bastion.ManagedInstances do
         {:error, :creation_cancelled}
 
       %Operation{status: "error"} = operation ->
-        with {:ok, resumed} <-
-               Nodes.queue_deferred(
+        Repo.transaction(fn ->
+          case Nodes.queue_deferred(
                  instance_id,
                  "instance_create",
                  operation.requested_by,
                  operation.args
                ) do
-          resumed
-          |> Ecto.Changeset.change(
-            status: "waiting_external",
-            progress: %{"stage" => "waiting_dns"}
-          )
-          |> Repo.update!()
+            {:ok, resumed} ->
+              resumed =
+                resumed
+                |> Ecto.Changeset.change(
+                  status: "waiting_external",
+                  progress: %{"stage" => "waiting_dns"}
+                )
+                |> Repo.update!()
 
-          enqueue(resumed.id)
-          {:ok, resumed}
-        end
+              enqueue!(resumed.id)
+              resumed
+
+            {:error, reason} ->
+              Repo.rollback(reason)
+          end
+        end)
 
       _ ->
         {:error, :not_retryable}
@@ -421,7 +432,7 @@ defmodule Bastion.ManagedInstances do
 
   def advance_pending do
     Repo.all(
-      from o in Operation,
+      from o in Operation.on_current_placement(),
         where:
           o.action == "instance_create" and o.status == "waiting_external" and
             fragment("?->>'stage' IN ('waiting_dns', 'dns_error')", o.progress),
@@ -436,7 +447,7 @@ defmodule Bastion.ManagedInstances do
   end
 
   defp do_advance(operation_id) do
-    case Repo.get(Operation, operation_id) do
+    case Repo.one(from o in Operation.on_current_placement(), where: o.id == ^operation_id) do
       %Operation{
         action: "instance_create",
         status: "waiting_external",
@@ -517,8 +528,12 @@ defmodule Bastion.ManagedInstances do
     operation |> Ecto.Changeset.change(progress: progress) |> Repo.update!()
   end
 
-  defp enqueue(id),
-    do: %{operation_id: id} |> Bastion.ManagedInstances.ProvisionWorker.new() |> Oban.insert()
+  defp enqueue!(id) do
+    case %{operation_id: id} |> Bastion.ManagedInstances.ProvisionWorker.new() |> Oban.insert() do
+      {:ok, _job} -> :ok
+      {:error, _reason} -> Repo.rollback(:provisioning_enqueue_failed)
+    end
+  end
 
   def bindings(instance_id), do: Domains.bindings_for(instance_id)
 
