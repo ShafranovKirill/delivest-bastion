@@ -59,21 +59,26 @@ export function createSession({ storage, location, referrer = '', now = Date.now
 export function createRequestIdentity(uuid = () => crypto.randomUUID()) {
   let pending;
   return {
-    forPayload(payload) {
-      const fingerprint = JSON.stringify(payload);
-      if (!pending || pending.fingerprint !== fingerprint) pending = { fingerprint, id: uuid() };
-      return pending.id;
+    prepare(payload) {
+      const { contact, name, intent, website } = payload;
+      const fingerprint = JSON.stringify([contact, name, intent, website]);
+      if (pending?.fingerprint !== fingerprint) {
+        pending = { fingerprint, request: { ...payload, request_id: uuid() } };
+      }
+      return pending.request;
     },
-    succeeded() { pending = undefined; },
+    succeeded(requestId) {
+      if (pending?.request.request_id === requestId) pending = undefined;
+    },
   };
 }
 
 export async function submitLead({ payload, identity, fetcher, onSaved = () => {}, timeoutMs = 10000 }) {
-  const request_id = identity.forPayload(payload);
+  const request = identity.prepare(payload);
   const response = await fetcher('/api/landing/leads', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({ request_id, ...payload }),
+    body: JSON.stringify(request),
   });
   if (!response.ok) {
     const error = new Error(`Lead request failed: ${response.status}`);
@@ -81,11 +86,9 @@ export async function submitLead({ payload, identity, fetcher, onSaved = () => {
     throw error;
   }
   const result = await response.json();
-  if (result?.ok !== true || typeof result.saved !== 'boolean') throw new Error('Invalid lead response');
-  identity.succeeded();
-  if (result.saved) {
-    try { onSaved(); } catch { /* analytics must not affect the saved lead */ }
-  }
+  if (result?.ok !== true || result.saved !== true) throw new Error('Lead save has not been confirmed');
+  identity.succeeded(request.request_id);
+  try { onSaved(); } catch { /* analytics must not affect the saved lead */ }
   return result;
 }
 

@@ -62,11 +62,14 @@ test('blocked storage falls back to memory', () => {
 
 test('request identity survives retry and changes only with payload or success', () => {
   const identity = createRequestIdentity(id);
-  const first = identity.forPayload({ contact: 'a', intent: 'demo' });
-  assert.equal(identity.forPayload({ contact: 'a', intent: 'demo' }), first);
-  assert.notEqual(identity.forPayload({ contact: 'b', intent: 'demo' }), first);
-  identity.succeeded();
-  assert.notEqual(identity.forPayload({ contact: 'b', intent: 'demo' }), first);
+  const first = identity.prepare({ contact: 'a', intent: 'demo' }).request_id;
+  assert.equal(identity.prepare({ contact: 'a', intent: 'demo' }).request_id, first);
+  const second = identity.prepare({ contact: 'a', intent: 'Расчёт подключения · Pro' }).request_id;
+  assert.notEqual(second, first);
+  identity.succeeded(first);
+  assert.equal(identity.prepare({ contact: 'a', intent: 'Расчёт подключения · Pro' }).request_id, second);
+  identity.succeeded(second);
+  assert.notEqual(identity.prepare({ contact: 'a', intent: 'Расчёт подключения · Pro' }).request_id, second);
 });
 
 test('failed lead retries keep request ID; only acknowledged save emits success', async () => {
@@ -78,17 +81,22 @@ test('failed lead retries keep request ID; only acknowledged save emits success'
     requests.push(JSON.parse(options.body));
     attempt++;
     if (attempt === 1) throw Error('offline');
-    return { ok: true, json: async () => ({ ok: true, saved: attempt === 3 }) };
+    return { ok: true, json: async () => ({ ok: true, saved: attempt >= 3 }) };
   };
   const payload = { session_id: 's', contact: 'private', intent: 'demo', website: '' };
-  const send = () => submitLead({ payload, identity, fetcher, onSaved: () => savedGoals++ });
-  await assert.rejects(send());
-  await send();
-  assert.equal(requests[0].request_id, requests[1].request_id);
+  const send = draft => submitLead({ payload: draft, identity, fetcher, onSaved: () => savedGoals++ });
+  const nextSession = { ...payload, session_id: 'changed', utm_source: 'new campaign' };
+  await assert.rejects(send(payload), /offline/);
+  await assert.rejects(send(nextSession), /not been confirmed/);
+  assert.deepEqual(requests[0], requests[1]);
   assert.equal(savedGoals, 0);
-  await send();
-  assert.notEqual(requests[1].request_id, requests[2].request_id);
+  await send(nextSession);
+  assert.deepEqual(requests[0], requests[2]);
   assert.equal(savedGoals, 1);
+  await send(nextSession);
+  assert.notEqual(requests[2].request_id, requests[3].request_id);
+  assert.equal(requests[3].session_id, 'changed');
+  assert.equal(savedGoals, 2);
 });
 
 test('analytics callback failure cannot turn a saved lead into a form error', async () => {
