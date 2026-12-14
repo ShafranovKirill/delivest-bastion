@@ -1,5 +1,9 @@
 defmodule Bastion.ManagedInstances.FinalizeWorker do
-  use Oban.Worker, queue: :default, max_attempts: 5
+  use Oban.Worker,
+    queue: :provisioning,
+    max_attempts: 5,
+    unique: [period: :infinity, states: :incomplete, keys: [:operation_id]]
+
   import Ecto.Query
 
   alias Bastion.{Domains, Nodes, Repo}
@@ -15,25 +19,29 @@ defmodule Bastion.ManagedInstances.FinalizeWorker do
         status: "waiting_external",
         progress: %{"stage" => "verifying"}
       } = operation ->
-        finish(operation, &complete_create/1)
+        finish_current(operation, &complete_create/1)
 
       %Operation{
         action: "domain_activate",
         status: "waiting_external",
         progress: %{"stage" => "verifying"}
       } = operation ->
-        finish(operation, &complete_activation/1)
+        finish_current(operation, &complete_activation/1)
 
       %Operation{
         action: "domain_rollback",
         status: "waiting_external",
         progress: %{"stage" => "verifying"}
       } = operation ->
-        finish(operation, &complete_rollback/1)
+        finish_current(operation, &complete_rollback/1)
 
       _ ->
         :ok
     end
+  end
+
+  defp finish_current(operation, callback) do
+    if Nodes.deliverable?(operation), do: finish(operation, callback), else: :ok
   end
 
   defp finish(operation, callback) do

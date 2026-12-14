@@ -87,6 +87,38 @@ defmodule Bastion.Telegram do
     end
   end
 
+  # Durable notifications own their retries. A timeout may happen after Telegram
+  # accepted the message, so keep transport retries and redirects disabled here.
+  def deliver_message(nil, _text), do: {:error, :not_configured}
+
+  def deliver_message(chat_id, text) do
+    case token() do
+      nil ->
+        {:error, :not_configured}
+
+      token ->
+        params = %{chat_id: chat_id, text: text}
+
+        options =
+          (body(params) ++ @retry)
+          |> Keyword.merge(req_options())
+          |> Keyword.merge(retry: false, redirect: false)
+
+        case Req.post("#{@api}/bot#{token}/sendMessage", options) do
+          {:ok, %{status: 200, body: %{"ok" => true, "result" => %{"message_id" => message_id}}}}
+          when is_integer(message_id) ->
+            {:ok, message_id}
+
+          {:ok, %{status: status, body: %{"ok" => false}}}
+          when status in [200, 400, 401, 403, 404, 429] ->
+            {:error, {:telegram_rejected, status}}
+
+          _ ->
+            :unknown
+        end
+    end
+  end
+
   defp body(nil), do: []
   defp body(params), do: [json: params]
 

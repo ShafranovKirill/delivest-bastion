@@ -84,7 +84,7 @@ defmodule Bastion.DomainsTest do
       |> Plug.Conn.send_resp(200, "ready")
     end)
 
-    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :default)
+    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :provisioning)
     assert Domains.get_domain(domain.id).state == "connected"
     assert {:error, :connected_address_requires_node_release} = Domains.release(binding.id)
 
@@ -101,7 +101,7 @@ defmodule Bastion.DomainsTest do
                }
              })
 
-    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :default)
+    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :provisioning)
     assert Domains.get_domain(domain.id).state == "free"
     assert Repo.get(Bastion.Domains.Binding, binding.id).verification_token_hash == nil
     assert {:ok, {_new_binding, new_proof}} = Domains.reserve_with_proof(domain.id, id, "site")
@@ -123,6 +123,86 @@ defmodule Bastion.DomainsTest do
     assert {:error, :waiting_dns} = Domains.request_prepare(binding.id, nil, "admin")
     assert Domains.get_domain(domain.id).state == "waiting_dns"
     assert Bastion.Nodes.operations_for(id) == []
+  end
+
+  test "failed domain state update leaves the binding eligible for finalization retry" do
+    {domain, binding, _placement, operation} = ready_to_finalize_domain()
+
+    Repo.query!("""
+    ALTER TABLE domains ADD CONSTRAINT reject_domain_connection
+    CHECK (state <> 'connected') NOT VALID
+    """)
+
+    assert_raise Postgrex.Error, ~r/reject_domain_connection/, fn ->
+      Domains.complete_operation(operation)
+    end
+
+    assert Domains.get_domain(domain.id).state == "preparing_https"
+
+    assert %{state: "preparing_https", active_operation_id: operation_id} =
+             Repo.get!(Bastion.Domains.Binding, binding.id)
+
+    assert operation_id == operation.id
+    Repo.query!("ALTER TABLE domains DROP CONSTRAINT reject_domain_connection")
+
+    assert {:ok, %{state: "connected", active_operation_id: nil}} =
+             Domains.complete_operation(operation)
+
+    assert Domains.get_domain(domain.id).state == "connected"
+  end
+
+  test "a placement revision that changes during HTTPS cannot finalize a prepared domain" do
+    {domain, binding, placement, operation} = ready_to_finalize_domain()
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      placement
+      |> Ecto.Changeset.change(revision: placement.revision + 1)
+      |> Repo.update!()
+
+      conn
+      |> Plug.Conn.put_resp_header("x-delivest-binding-id", binding.id)
+      |> Plug.Conn.send_resp(200, "ready")
+    end)
+
+    assert {:error, :stale_placement} = Domains.complete_operation(operation)
+    assert Domains.get_domain(domain.id).state == "preparing_https"
+
+    assert %{state: "preparing_https", active_operation_id: operation_id} =
+             Repo.get!(Bastion.Domains.Binding, binding.id)
+
+    assert operation_id == operation.id
+  end
+
+  defp ready_to_finalize_domain do
+    {:ok, node, _token} = Bastion.Nodes.create_node("Pilot")
+    {:ok, node} = Bastion.Nodes.update_public_addresses(node, %{"public_ipv4" => "8.8.8.8"})
+    id = Ecto.UUID.generate()
+    {:ok, placement} = Bastion.Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot", 18080)
+
+    {:ok, domain} =
+      Domains.create_domain(%{"hostname" => "cafe.example.org", "dns_mode" => "external"})
+
+    {:ok, {binding, proof}} = Domains.reserve_with_proof(domain.id, id, "site")
+    Application.put_env(:bastion, :test_domain_txt, {:ok, [proof]})
+    {:ok, operation} = Domains.request_prepare(binding.id, nil, "admin")
+
+    {:ok, operation} =
+      Bastion.Nodes.update_operation(node.id, operation.id, "command_result", %{
+        "status" => "ok",
+        "result" => %{
+          "verified" => true,
+          "binding_id" => binding.id,
+          "hostname" => domain.hostname
+        }
+      })
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_header("x-delivest-binding-id", binding.id)
+      |> Plug.Conn.send_resp(200, "ready")
+    end)
+
+    {domain, binding, placement, operation}
   end
 
   test "HTTPS probe checks the actual binding and purpose without accepting server errors" do

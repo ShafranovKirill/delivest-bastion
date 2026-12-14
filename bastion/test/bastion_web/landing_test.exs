@@ -3,7 +3,25 @@ defmodule BastionWeb.LandingTest do
   import Ecto.Query
   import Phoenix.LiveViewTest
   alias Bastion.{Landing, Repo}
-  alias Bastion.Landing.{Event, Lead}
+  alias Bastion.Landing.{Event, Lead, LeadDelivery, LeadNotification}
+
+  setup do
+    previous = Application.get_env(:bastion, :telegram_bot_token)
+    chat_id = Application.get_env(:bastion, :telegram_chat_id)
+
+    on_exit(fn ->
+      Application.put_env(:bastion, :telegram_bot_token, previous)
+      Application.put_env(:bastion, :telegram_chat_id, chat_id)
+    end)
+
+    :ok
+  end
+
+  defp jobs do
+    Repo.all(
+      from j in Oban.Job, where: j.worker == "Bastion.Landing.LeadNotification", order_by: j.id
+    )
+  end
 
   defp event,
     do: %{
@@ -17,7 +35,7 @@ defmodule BastionWeb.LandingTest do
   defp lead,
     do: %{
       "request_id" => "request-1",
-      "session_id" => "session-1",
+      "session_id" => "lead-#{inspect(self())}",
       "contact" => "+79991112233",
       "utm_source" => "yandex"
     }
@@ -52,16 +70,17 @@ defmodule BastionWeb.LandingTest do
 
   test "leads save with analytics off, deduplicate and ignore honeypot", %{conn: conn} do
     assert {:ok, _} = Landing.update_settings(%{"tracking_enabled" => false})
+    Application.put_env(:bastion, :telegram_chat_id, 42)
     assert conn |> post("/api/landing/events", event()) |> json_response(422)
     first = conn |> post("/api/landing/leads", lead()) |> json_response(202)
     assert first["saved"] == true
     assert conn |> post("/api/landing/leads", lead()) |> json_response(202) == first
     assert Repo.aggregate(Lead, :count) == 1
 
-    assert Repo.aggregate(
-             from(j in Oban.Job, where: j.worker == "Bastion.Landing.LeadNotification"),
-             :count
-           ) == 1
+    assert [%LeadDelivery{id: delivery_id, chat_id: "42", state: "pending"}] =
+             LeadNotification.deliveries(first["lead_id"])
+
+    assert [%Oban.Job{args: %{"lead_delivery_id" => ^delivery_id}}] = jobs()
 
     assert %{"saved" => false} =
              conn
@@ -93,9 +112,7 @@ defmodule BastionWeb.LandingTest do
   end
 
   test "notification failure does not remove an accepted lead", %{conn: conn} do
-    previous = Application.get_env(:bastion, :telegram_bot_token)
     Application.put_env(:bastion, :telegram_bot_token, "test-bot")
-    on_exit(fn -> Application.put_env(:bastion, :telegram_bot_token, previous) end)
     assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42"]})
     response = conn |> post("/api/landing/leads", lead()) |> json_response(202)
 
@@ -103,10 +120,11 @@ defmodule BastionWeb.LandingTest do
       Req.Test.json(conn, %{"ok" => false, "description" => "unavailable"})
     end)
 
-    assert {:error, "unavailable"} =
-             Bastion.Landing.LeadNotification.perform(%Oban.Job{
-               args: %{"lead_id" => response["lead_id"]}
-             })
+    [job] = jobs()
+    assert {:error, {:telegram_rejected, 200}} = LeadNotification.perform(job)
+
+    assert [%LeadDelivery{chat_id: "42", state: "failed"}] =
+             LeadNotification.deliveries(response["lead_id"])
 
     assert Repo.aggregate(Lead, :count) == 1
   end
@@ -121,6 +139,159 @@ defmodule BastionWeb.LandingTest do
 
     attrs = lead() |> Map.put("session_id", "rate-session") |> Map.put("request_id", "rate-11")
     assert conn |> post("/api/landing/leads", attrs) |> json_response(429)
+  end
+
+  test "retrying a lead notification never repeats a successful recipient", %{conn: conn} do
+    Application.put_env(:bastion, :telegram_bot_token, "test-bot")
+
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42", "43"]})
+    response = conn |> post("/api/landing/leads", lead()) |> json_response(202)
+    assert conn |> post("/api/landing/leads", lead()) |> json_response(202) == response
+
+    owner = self()
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      payload = Jason.decode!(body)
+      id = payload["chat_id"]
+      [_, url] = String.split(payload["text"], "\n", parts: 2)
+      assert %URI{path: "/landing", query: query} = URI.parse(url)
+
+      assert URI.decode_query(query) == %{
+               "lead" => to_string(response["lead_id"]),
+               "tab" => "leads"
+             }
+
+      refute payload["text"] =~ lead()["contact"]
+      send(owner, {:telegram, id})
+
+      case id do
+        "42" -> Req.Test.json(conn, %{"ok" => true, "result" => %{"message_id" => 17}})
+        "43" -> Req.Test.json(conn, %{"ok" => false, "description" => "unavailable"})
+      end
+    end)
+
+    [first, second] = jobs()
+    assert :ok = LeadNotification.perform(first)
+    assert {:error, {:telegram_rejected, 200}} = LeadNotification.perform(second)
+    assert_received {:telegram, "42"}
+    assert_received {:telegram, "43"}
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(owner, {:telegram, Jason.decode!(body)["chat_id"]})
+      Req.Test.json(conn, %{"ok" => true, "result" => %{"message_id" => 18}})
+    end)
+
+    assert :ok = LeadNotification.perform(first)
+    assert :ok = LeadNotification.perform(second)
+    assert_received {:telegram, "43"}
+    refute_received {:telegram, "42"}
+
+    assert [
+             %LeadDelivery{chat_id: "42", state: "delivered", telegram_message_id: 17},
+             %LeadDelivery{chat_id: "43", state: "delivered", telegram_message_id: 18}
+           ] = LeadNotification.deliveries(response["lead_id"])
+  end
+
+  test "a replacement recipient cannot receive an older lead", %{conn: conn} do
+    Application.put_env(:bastion, :telegram_bot_token, "test-bot")
+    Application.put_env(:bastion, :telegram_chat_id, 44)
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42"]})
+    response = conn |> post("/api/landing/leads", lead()) |> json_response(202)
+    [job] = jobs()
+
+    Req.Test.stub(Bastion.Http, &Req.Test.json(&1, %{"ok" => false}))
+    assert {:error, {:telegram_rejected, 200}} = LeadNotification.perform(job)
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => []})
+    assert conn |> post("/api/landing/leads", lead()) |> json_response(202) == response
+
+    Req.Test.stub(Bastion.Http, fn _conn -> flunk("The new or revoked chat was called") end)
+    assert :ok = LeadNotification.perform(job)
+    assert jobs() == [job]
+
+    assert [%LeadDelivery{chat_id: "42", state: "cancelled"}] =
+             LeadNotification.deliveries(response["lead_id"])
+  end
+
+  test "a lead with no configured recipients remains visible without later backfill", %{
+    conn: conn
+  } do
+    Application.put_env(:bastion, :telegram_chat_id, nil)
+    response = conn |> post("/api/landing/leads", lead()) |> json_response(202)
+    assert response["saved"]
+    assert Repo.get!(Lead, response["lead_id"]).telegram_recipients_captured
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42"]})
+    assert conn |> post("/api/landing/leads", lead()) |> json_response(202) == response
+    assert jobs() == []
+  end
+
+  test "a transport timeout is shown for review and never retried", %{conn: conn} do
+    Application.put_env(:bastion, :telegram_bot_token, "test-bot")
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42"]})
+    response = conn |> post("/api/landing/leads", lead()) |> json_response(202)
+    [job] = jobs()
+    owner = self()
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      send(owner, :telegram)
+      Req.Test.transport_error(conn, :timeout)
+    end)
+
+    assert :ok = LeadNotification.perform(job)
+    assert_received :telegram
+    assert :ok = LeadNotification.perform(job)
+    refute_received :telegram
+
+    assert [%LeadDelivery{chat_id: "42", state: "unknown", telegram_message_id: nil}] =
+             LeadNotification.deliveries(response["lead_id"])
+
+    lead = Repo.get!(Lead, response["lead_id"])
+    Repo.update!(Ecto.Changeset.change(lead, inserted_at: ~U[2026-01-01 10:00:00Z]))
+    path = "/landing?tab=leads&lead=#{lead.id}"
+    {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), path)
+    assert html =~ "Требуется сверка с чатом"
+  end
+
+  test "the lead, its recipients and all their jobs roll back together" do
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42", "43"]})
+
+    assert {:error, :rollback} =
+             Repo.transaction(fn ->
+               assert {:ok, saved} = Landing.record_lead(lead())
+               assert length(LeadNotification.deliveries(saved.id)) == 2
+               assert length(jobs()) == 2
+               Repo.rollback(:rollback)
+             end)
+
+    assert Repo.aggregate(Lead, :count) == 0
+    assert Repo.aggregate(LeadDelivery, :count) == 0
+    assert jobs() == []
+  end
+
+  test "legacy jobs capture recipients once, and previously attempted jobs need review" do
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42"]})
+    original = Repo.insert!(Lead.changeset(%Lead{}, lead()))
+
+    legacy = %Oban.Job{args: %{"lead_id" => original.id}, attempt: 1}
+    assert :ok = LeadNotification.perform(legacy)
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["43"]})
+    assert :ok = LeadNotification.perform(legacy)
+
+    assert [%LeadDelivery{chat_id: "42", state: "pending"}] =
+             LeadNotification.deliveries(original.id)
+
+    attrs = Map.put(lead(), "request_id", "legacy-retried")
+    previously_attempted = Repo.insert!(Lead.changeset(%Lead{}, attrs))
+
+    assert {:cancel, :recipient_snapshot_missing} =
+             LeadNotification.perform(%Oban.Job{
+               args: %{"lead_id" => previously_attempted.id},
+               attempt: 2
+             })
+
+    assert LeadNotification.deliveries(previously_attempted.id) == []
+    assert length(jobs()) == 1
   end
 
   test "bot user agent cannot record events", %{conn: conn} do

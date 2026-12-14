@@ -10,7 +10,12 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
   attr :context, :map, required: true
 
   def render(%{context: context}) do
-    assigns = context
+    assigns =
+      assign(
+        context,
+        :mobile_registry_status,
+        MobileRegistry.status(context.mobile_registry, context.node_placement)
+      )
 
     ~H"""
     <section
@@ -46,7 +51,7 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
           >Сверить</button>
         </div>
         <p id="mobile-registry-status" class="text-sm bs-infra-muted">
-          {mobile_registry_status(MobileRegistry.status(@mobile_registry, @node_placement))}
+          {mobile_registry_status(@mobile_registry_status)}
         </p>
         <p
           :if={@mobile_registry && @mobile_registry.received_at}
@@ -63,7 +68,18 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
           id="mobile-registry-empty"
           class="text-sm"
         >
-          Регистраций нет
+          {if @mobile_registry_status == "current",
+            do: "Регистраций нет",
+            else: "В последнем снимке регистраций не было"}
+        </p>
+        <p
+          :if={
+            @mobile_registry && @mobile_registry.applications != [] &&
+              @mobile_registry_status != "current"
+          }
+          class="text-xs bs-infra-muted"
+        >
+          Регистрации в последнем снимке
         </p>
         <div
           :for={app <- (@mobile_registry && @mobile_registry.applications) || []}
