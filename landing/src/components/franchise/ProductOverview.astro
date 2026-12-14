@@ -1,34 +1,41 @@
-<section data-franchise-section class="product-overview intro" id="app" aria-label="Сайт ресторана на компьютере и телефоне">
-  <div class="wrap">
-      <div class="intro-visual">
-        <div class="desktop shot">
-          <img
-            class="light"
-            src="/franchise/desktop-light.webp"
-            alt="Сайт ресторана на компьютере, светлая тема"
-            width="1049"
-            height="651"
-            loading="eager"
-            fetchpriority="high"
-          />
-          <img
-            class="dark"
-            src="/franchise/desktop-dark.webp"
-            alt="Сайт ресторана на компьютере, тёмная тема"
-            width="1049"
-            height="651"
-            loading="lazy"
-          />
-        </div>
-        <div class="intro-phone shot">
-          <img
-            src="/franchise/mobile-menu.webp"
-            alt="Мобильное меню ресторана с акциями, категориями и ценами на бургеры"
-            width="369"
-            height="806"
-            loading="eager"
-          />
-        </div>
-      </div>
-  </div>
-</section>
+<div class="hero-preview" aria-label="Сайт Delivest на компьютере и телефоне" role="group">
+  <button class="shot preview-desktop" type="button" data-enlarge="desktop" aria-label="Увеличить экран сайта">
+    <img
+      src="/franchise/desktop-light.webp"
+      alt="Витрина ресторана с меню и корзиной"
+      width="1049"
+      height="651"
+      decoding="async"
+    />
+  </button>
+  <button class="shot preview-mobile" type="button" data-enlarge="mobile-menu" aria-label="Увеличить экран телефона">
+    <img
+      src="/franchise/mobile-menu.webp"
+      alt="Меню ресторана на телефоне"
+      width="369"
+      height="806"
+      loading="lazy"
+      decoding="async"
+    />
+  </button>
+</div>
+
+<style>
+  .hero-preview { position: relative; min-width: 0; padding: 9% 9% 9% 0; }
+  .hero-preview .shot {
+    border: clamp(3px, .7vw, 8px) solid #3c2125;
+    background: #efe2d9;
+    box-shadow: 0 12px 32px #420a1728;
+    overflow: hidden;
+  }
+  .preview-desktop { width: 100%; border-radius: 12px; }
+  .preview-desktop img { aspect-ratio: 1049 / 651; }
+  .hero-preview .preview-mobile {
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    width: 24%;
+    border-radius: clamp(10px, 1.7vw, 23px);
+  }
+  .preview-mobile img { aspect-ratio: 369 / 806; }
+</style>

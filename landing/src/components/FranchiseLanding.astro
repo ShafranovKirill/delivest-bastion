@@ -1,212 +1,59 @@
 ---
-import "./franchise/layout.css";
-import logo from "../assets/brand/logo-horizontal.svg?raw";
-import Faq from "./Faq.astro";
-import Pricing from "./Pricing.astro";
-import Integrations from "./Integrations.astro";
-import BrandSlider from "./BrandSlider.astro";
-import ProductPresentation from "./ProductPresentation.astro";
-import Hero from "./franchise/Hero.astro";
-import ProductOverview from "./franchise/ProductOverview.astro";
-import Launch from "./franchise/Launch.astro";
-import Onboarding from "./franchise/Onboarding.astro";
-import Operations from "./franchise/Operations.astro";
-import Delivery from "./franchise/Delivery.astro";
-import Growth from "./franchise/Growth.astro";
-import Closing from "./franchise/Closing.astro";
-const demo = "https://demo.delivest.ru";
+import './franchise/layout.css';
+import logo from '../assets/brand/logo-horizontal.svg?raw';
+import Pricing from './Pricing.astro';
+import Integrations from './Integrations.astro';
+import BrandSlider from './BrandSlider.astro';
+import Hero from './franchise/Hero.astro';
+import Launch from './franchise/Launch.astro';
+import Operations from './franchise/Operations.astro';
+import Closing from './franchise/Closing.astro';
+
+const demo = 'https://demo.delivest.ru';
 const mark = logo
-  .replaceAll(' fill="#48010c"', "")
-  .replace(
-    ' width="1518" height="352"',
-    ' class="logo-full" role="img" aria-label="Delivest"',
-  );
+  .replaceAll(' fill="#48010c"', '')
+  .replace(' width="1518" height="352"', ' class="logo-full" role="img" aria-label="Delivest"');
 ---
 
-<div class="franchise" data-guest-theme="light">
+<div class="franchise">
   <Hero demo={demo} />
-
-  <ProductOverview />
-
-  <BrandSlider />
-
-  <ProductPresentation />
-
-  <Launch />
-
-  <Onboarding />
-
   <Operations />
-
-  <Delivery />
-
+  <Launch />
   <Integrations />
-
-  <Growth />
-
+  <BrandSlider />
   <Pricing />
-
-  <Faq />
-
-  <Closing demo={demo} />
-
+  <Closing />
   <footer>
     <div class="wrap">
       <span class="footer-logo" set:html={mark} />
-      <span> © 2026 Delivest </span>
+      <span>© 2026 Delivest</span>
       <a href="#top">Наверх ↑</a>
     </div>
   </footer>
   <dialog class="image-dialog" aria-label="Увеличенный экран Delivest">
-    <button class="image-close" type="button" aria-label="Закрыть"> × </button>
+    <button class="image-close" type="button" aria-label="Закрыть">×</button>
     <img alt="" />
   </dialog>
 </div>
 
 <script>
-  const story = document.querySelector<HTMLElement>('.franchise');
-  const presentation = document.querySelector<HTMLElement>('#presentation');
-  const facts = document.querySelector<HTMLElement>('.facts-grid');
-  const onboarding = document.querySelector<HTMLElement>('.onboarding');
-  const movementObserver = new IntersectionObserver(entries => {
-    entries.forEach(entry => {
-      if (!entry.isIntersecting) return;
-      entry.target.classList.add('in-view');
-      movementObserver.unobserve(entry.target);
-    });
-  }, { threshold: .35 });
-  document.querySelectorAll('.intro-phone, .order-status, .delivery-route').forEach(element => movementObserver.observe(element));
-  const onboardingGrid = onboarding?.querySelector<HTMLElement>('.onboarding-grid');
-  if (onboardingGrid && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    onboardingGrid.classList.add('assemble-ready');
-    const cardsObserver = new IntersectionObserver((entries) => {
-      entries.forEach((entry) => {
-        if (!entry.isIntersecting) return;
-        entry.target.classList.add('is-assembled');
-        cardsObserver.unobserve(entry.target);
-      });
-    }, { threshold: .16, rootMargin: '0px 0px -40px 0px' });
-    onboardingGrid.querySelectorAll('article').forEach((card) => cardsObserver.observe(card));
-  }
-  if (story && presentation && facts && onboarding) {
-    const smooth = (value: number) => { const t = Math.max(0, Math.min(1, value)); return t * t * (3 - 2 * t); };
-    const mix = (from: number[], to: number[], amount: number) => `rgb(${from.map((v, i) => Math.round(v + (to[i] - v) * amount)).join(' ')})`;
-    const syncStoryBackground = () => {
-      const focus = innerHeight;
-      const start = facts.getBoundingClientRect().top;
-      const end = presentation.getBoundingClientRect().top;
-      const darken = smooth((focus * .78 - start) / Math.max(1, end - start + focus * .38));
-      const lighten = smooth((focus * .85 - onboarding.getBoundingClientRect().top) / (focus * .6));
-      const amount = darken * (1 - lighten);
-      story.style.setProperty('--story-bg', mix([245,238,232], [16,11,12], amount));
-      story.style.setProperty('--story-text', mix([36,5,11], [255,250,245], amount));
-      story.style.setProperty('--story-muted', mix([101,76,75], [185,170,173], amount));
-      story.style.setProperty('--story-idle', mix([125,99,102], [137,126,129], amount));
-    };
-    let scheduled = false;
-    const scheduleStoryBackground = () => {
-      if (scheduled) return;
-      scheduled = true;
-      requestAnimationFrame(() => { syncStoryBackground(); scheduled = false; });
-    };
-    window.addEventListener('scroll', scheduleStoryBackground, {passive:true});
-    window.addEventListener('resize', scheduleStoryBackground);
-    window.addEventListener('pageshow', scheduleStoryBackground);
-    new ResizeObserver(scheduleStoryBackground).observe(story);
-    document.fonts.ready.then(scheduleStoryBackground);
-    syncStoryBackground();
-  }
+  const dialog = document.querySelector<HTMLDialogElement>('.image-dialog')!;
+  const dialogImage = dialog.querySelector('img')!;
+  let trigger: HTMLButtonElement | undefined;
 
-  const guestStage = document.querySelector<HTMLElement>(".guest-stage");
-  const franchise = document.querySelector<HTMLElement>(".franchise");
-  const guestButtons = document.querySelectorAll<HTMLButtonElement>(
-    "button[data-guest-theme]",
-  );
-  guestButtons.forEach((button) =>
-    button.addEventListener("click", () => {
-      if (guestStage)
-        guestStage.dataset.screenTheme = button.dataset.guestTheme;
-      if (franchise) franchise.dataset.guestTheme = button.dataset.guestTheme;
-      guestButtons.forEach((item) =>
-        item.setAttribute("aria-pressed", String(item === button)),
-      );
-    }),
-  );
-  const dialog = document.querySelector<HTMLDialogElement>(".image-dialog");
-  const dialogImage = dialog?.querySelector("img");
-  const labels: Record<string, string> = {
-    desktop: "Сайт гостя",
-    "mobile-menu": "Меню на телефоне",
-    product: "Карточка блюда",
-    checkout: "Оформление заказа",
-    kitchen: "Экран кухни",
-    orders: "История заказов",
-    stats: "Статистика заказов",
-  };
-  document
-    .querySelectorAll<HTMLButtonElement>("[data-enlarge]")
-    .forEach((button) =>
-      button.addEventListener("click", () => {
-        if (!dialog || !dialogImage) return;
-        const name = button.dataset.enlarge!;
-        const image = Array.from(button.querySelectorAll("img")).find(
-          (item) => item.getClientRects().length > 0,
-        );
-        if (!image) return;
-        dialogImage.src = image.currentSrc || image.src;
-        dialogImage.alt = labels[name];
-        dialog.showModal();
-      }),
-    );
-  dialog
-    ?.querySelector(".image-close")
-    ?.addEventListener("click", () => dialog.close());
-  dialog?.addEventListener("click", (event) => {
+  document.querySelectorAll<HTMLButtonElement>('[data-enlarge]').forEach(button => {
+    button.addEventListener('click', () => {
+      const image = button.querySelector('img');
+      if (!image) return;
+      trigger = button;
+      dialogImage.src = image.currentSrc || image.src;
+      dialogImage.alt = image.alt;
+      dialog.showModal();
+    });
+  });
+  dialog.querySelector('.image-close')?.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('click', event => {
     if (event.target === dialog) dialog.close();
   });
-  const flourish = document.querySelector(".flourish");
-  if (flourish && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    const video = document.createElement("video");
-    video.src = "/franchise/logo.webm";
-    video.muted = true;
-    video.playsInline = true;
-    video.preload = "none";
-    video.setAttribute("aria-hidden", "true");
-    video.className = "closing-video";
-    flourish.replaceWith(video);
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          video.play().catch(() => {});
-          observer.disconnect();
-        }
-      },
-      { threshold: 0.45 },
-    );
-    observer.observe(video);
-  }
+  dialog.addEventListener('close', () => trigger?.focus({ preventScroll: true }));
 </script>
-
-<style is:global>
-  .franchise {
-    --story-bg:#f5eee8;
-    --story-text:#24050b;
-    --story-muted:#654c4b;
-    --story-idle:#7d6366;
-  }
-  .franchise :is(.product-overview,.brand-slider,.product-presentation,.launch,.onboarding) {
-    background:var(--story-bg) !important;
-    color:var(--story-text) !important;
-  }
-  .franchise .launch :is(p,.eyebrow),
-  .franchise .onboarding-heading p,
-  .franchise .onboarding-note { color:var(--story-muted) !important; }
-  .franchise .onboarding-grid article { color:#321418; }
-
-  .closing-video {
-    width: 96px;
-    height: 70px;
-    object-fit: contain;
-    mix-blend-mode: screen;
-  }
-</style>

@@ -1,25 +1,61 @@
 ---
+import ProductOverview from './ProductOverview.astro';
+
 interface Props {
   demo: string;
 }
 const { demo } = Astro.props;
 ---
 
-<section data-franchise-section class="hero" aria-labelledby="hero-title">
+<section data-franchise-section class="hero" id="app" aria-labelledby="hero-title">
   <div class="wrap hero-inner">
     <div class="hero-copy">
-      <h1 id="hero-title">
-        Сайт и мобильное приложение <em>для вашей сети.</em>
-      </h1>
-      <div class="actions">
-        <button class="pill gold" type="button" data-lead="pricing">
-          Обсудить подключение <span>↗</span>
-        </button>
+      <h1 id="hero-title">Свой сайт для доставки и самовывоза</h1>
+      <p>Гости заказывают блюда под вашим брендом. Меню и цены можно настроить для каждой точки.</p>
+      <div class="hero-actions">
+        <button class="pill gold" type="button" data-lead="pricing">Обсудить подключение</button>
         <a class="pill hero-demo" href={demo} target="_blank" rel="noopener">
-          Посмотреть демо-сайт <span aria-hidden="true">↗</span>
+          Посмотреть демо <span aria-hidden="true">↗</span>
         </a>
       </div>
-      <p class="launch-note">Стоимость запуска сайта зависит от масштаба франшизы. Сумму согласуем до начала работ.</p>
     </div>
+    <ProductOverview />
   </div>
 </section>
+
+<style>
+  .hero { background: #fcf4ec; border-bottom: 1px solid #e8d9d0; }
+
+  .hero-inner {
+    display: grid;
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1fr);
+    gap: clamp(32px, 5vw, 78px);
+    align-items: center;
+    max-width: 1280px;
+    padding-block: clamp(56px, 7vw, 104px);
+  }
+
+  h1 {
+    margin: 0;
+    max-width: 11em;
+    font-size: clamp(44px, 4.4vw, 62px);
+    line-height: 1.02;
+    letter-spacing: -.055em;
+    text-wrap: balance;
+  }
+
+  p { max-width: 31rem; margin: 24px 0 30px; color: #5b3636; font-size: clamp(17px, 1.55vw, 22px); line-height: 1.45; }
+  .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .hero-actions .pill { min-height: 52px; padding: 12px 19px; justify-content: center; gap: 10px; white-space: normal; text-align: center; }
+  .hero-actions .hero-demo { background: transparent; color: #48010c; border-color: #b48080; }
+  .hero-actions .hero-demo:hover { background: #f3e5dc; }
+
+  @media (max-width: 760px) {
+    .hero-inner { grid-template-columns: minmax(0, 1fr); gap: 32px; padding-block: 36px 46px; }
+    h1 { font-size: clamp(36px, 10.1vw, 53px); letter-spacing: -.045em; text-wrap: wrap; }
+    p { margin: 16px 0 22px; }
+  }
+  @media (max-width: 440px) {
+    .hero-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  }
+</style>
