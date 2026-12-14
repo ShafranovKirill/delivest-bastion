@@ -7,8 +7,8 @@
   </button>
 
   <form class="form" novalidate>
-    <h2 id="lead-title">Обсудим подключение</h2>
-    <p class="sub">Оставьте телефон или почту. Свяжемся и обсудим запуск сайта.</p>
+    <h2 id="lead-title">Обсудим <em>подключение</em></h2>
+    <p class="sub">Оставьте телефон или почту — обсудим вашу сеть и стоимость запуска сайта.</p>
 
     <label class="field">
       <span>Телефон или почта</span>
@@ -18,28 +18,19 @@
       <span>Имя <small>по желанию</small></span>
       <input name="name" type="text" autocomplete="name" maxlength="80" placeholder="Как к вам обращаться">
     </label>
-    <label class="field">
-      <span>Тариф <small>по желанию</small></span>
-      <select name="tier">
-        <option value="">Пока без выбора</option>
-        <option value="basic">Базовый</option>
-        <option value="pro">Pro</option>
-      </select>
-    </label>
-    <input name="intent" type="hidden" value="pricing">
+    <input name="intent" type="hidden" value="demo">
     <label class="trap" aria-hidden="true">Сайт <input name="website" type="text" tabindex="-1" autocomplete="off"></label>
 
-    <p class="error" id="lead-error" role="alert" hidden></p>
-    <button class="btn btn-ink submit" type="submit">Отправить заявку</button>
+    <p class="error" role="alert" hidden></p>
+    <button class="btn btn-ink submit" type="submit">Обсудить подключение</button>
     <p class="fine">Нажимая кнопку, вы соглашаетесь на обработку контактных данных для связи с вами.</p>
   </form>
 
   <div class="done" hidden>
     <div class="check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></div>
-    <h2 id="lead-success" tabindex="-1">Заявка принята</h2>
+    <h2>Заявка <em>отправлена</em></h2>
     <p class="sub">Спасибо! Свяжемся с вами в рабочее время.</p>
     <button class="btn btn-line" type="button" data-close>Хорошо</button>
-    <button class="new-lead" type="button" data-new-lead>Новая заявка</button>
   </div>
   <div class="direct-contact">
     <p>Или свяжитесь с нами напрямую</p>
@@ -56,36 +47,43 @@
     width: min(460px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); padding: 0; overflow: auto;
     border: 1.5px solid var(--edge); border-radius: 24px; background: var(--card); color: var(--ink);
     box-shadow: 12px 12px 0 var(--accent);
+    opacity: 0; transform: translateY(16px) scale(.98);
+    transition: opacity .3s var(--ease), transform .35s var(--ease), overlay .3s allow-discrete, display .3s allow-discrete;
   }
-  .lead::backdrop { background: rgb(20 4 8 / .55); }
+  .lead[open] { opacity: 1; transform: none; }
+  @starting-style { .lead[open] { opacity: 0; transform: translateY(16px) scale(.98); } }
+  .lead::backdrop { background: rgb(20 4 8 / 0); backdrop-filter: blur(0); transition: background .3s, backdrop-filter .3s, overlay .3s allow-discrete, display .3s allow-discrete; }
+  .lead[open]::backdrop { background: rgb(20 4 8 / .55); backdrop-filter: blur(4px); }
+  @starting-style { .lead[open]::backdrop { background: rgb(20 4 8 / 0); backdrop-filter: blur(0); } }
 
-  .form, .done { padding: clamp(20px, 5vw, 36px); }
+  .form, .done { padding: clamp(28px, 5vw, 40px); }
   h2 { font-size: clamp(28px, 4vw, 36px); margin: 0 0 8px; padding-right: 20px; overflow-wrap: anywhere; }
   .sub { margin: 0 0 24px; color: var(--ink-2); font-size: 16px; }
-  .close { position: absolute; top: 10px; right: 10px; width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50%; border: 0; background: transparent; color: var(--muted); cursor: pointer; transition: background .15s, color .15s; }
+  .close { position: absolute; top: 14px; right: 14px; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 50%; border: 0; background: transparent; color: var(--muted); cursor: pointer; transition: background .15s, color .15s; }
   .close:hover { background: var(--paper-2); color: var(--ink); }
   .close svg { width: 20px; height: 20px; }
 
   .field { display: block; margin-bottom: 14px; }
   .field span { display: block; font-size: 14px; font-weight: 600; margin-bottom: 6px; }
   .field small { font-weight: 400; color: var(--muted); margin-left: 4px; }
-  .field :is(input, select) {
-    width: 100%; height: 48px; padding: 0 12px; border-radius: 12px; border: 1.5px solid var(--line);
-    background: var(--paper); color: var(--ink); font: 400 16px system-ui, sans-serif;
+  .field input {
+    width: 100%; height: 52px; padding: 0 16px; border-radius: 14px; border: 1.5px solid var(--line);
+    background: var(--paper); color: var(--ink); font: 400 16px "Onest", sans-serif;
     transition: border-color .15s, box-shadow .15s;
   }
   .field input::placeholder { color: var(--muted); opacity: .8; }
-  .field :is(input, select):focus { border-color: var(--accent); }
+  .field input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 15%, transparent); }
   .field input[aria-invalid="true"] { border-color: var(--accent); }
   .trap { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
 
   .error { margin: 0 0 12px; color: var(--accent); font-size: 14.5px; }
+  .error a { font-weight: 600; }
   .submit { width: 100%; margin-top: 6px; }
   .submit[disabled] { opacity: .7; cursor: progress; transform: none; }
   .fine { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 
   .direct-contact {
-    margin: 0 clamp(20px, 5vw, 36px) 20px;
+    margin: 0 clamp(28px, 5vw, 40px) 28px;
     padding-top: 20px;
     border-top: 1px solid var(--line);
   }
@@ -98,13 +96,11 @@
   .messengers a:hover { background: var(--paper-2); }
   .direct-phone { display: inline-block; margin-top: 16px; font-weight: 600; color: var(--brand); }
   .done { text-align: center; }
-  .done h2 { padding: 0; }
-  .done h2:focus { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
   .done .btn { margin-top: 4px; min-width: 160px; }
-  .new-lead { display: block; min-height: 44px; margin: 8px auto 0; padding: 0 12px; border: 0; background: transparent; color: var(--brand); text-decoration: underline; cursor: pointer; }
-  .lead:has(.done:not([hidden])) .direct-contact { display: none; }
   .check { width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 50%; display: grid; place-items: center; background: color-mix(in srgb, var(--ok) 15%, transparent); color: var(--ok); }
-  .check svg { width: 32px; height: 32px; }
+  .check svg { width: 32px; height: 32px; stroke-dasharray: 30; stroke-dashoffset: 30; }
+  .done:not([hidden]) .check svg { animation: draw .5s var(--ease) .15s forwards; }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
 
   @media (max-width: 720px) { .lead { box-shadow: 7px 7px 0 var(--accent); } }
 </style>
@@ -113,163 +109,73 @@
   import { currentSession, trackGoal } from '../lib/landing-browser';
   import { createRequestIdentity, submitLead } from '../lib/landing-client.mjs';
 
-  const identity = createRequestIdentity();
-  const dialog = document.querySelector<HTMLDialogElement>('#lead')!;
+  const requestIdentity = createRequestIdentity();
+  const dialog = document.getElementById('lead') as HTMLDialogElement;
   const form = dialog.querySelector('form')!;
   const done = dialog.querySelector<HTMLElement>('.done')!;
-  const successHeading = dialog.querySelector<HTMLElement>('#lead-success')!;
-  const error = dialog.querySelector<HTMLElement>('#lead-error')!;
+  const error = dialog.querySelector<HTMLElement>('.error')!;
   const submit = dialog.querySelector<HTMLButtonElement>('.submit')!;
   const contact = form.elements.namedItem('contact') as HTMLInputElement;
-  const name = form.elements.namedItem('name') as HTMLInputElement;
-  const tier = form.elements.namedItem('tier') as HTMLSelectElement;
+
+  const fail = (html: string) => { error.innerHTML = html; error.hidden = false; };
+  const tg = '<a href="https://t.me/shafranov_ex" target="_blank" rel="noopener">@shafranov_ex</a>';
+
+  const title = dialog.querySelector<HTMLElement>('#lead-title')!;
+  const intro = form.querySelector<HTMLElement>('.sub')!;
   const intent = form.elements.namedItem('intent') as HTMLInputElement;
-  const website = form.elements.namedItem('website') as HTMLInputElement;
-  const planIntents = new Map([
-    ['basic', 'Расчёт подключения · Базовый'],
-    ['pro', 'Расчёт подключения · Pro'],
-  ]);
-  const encoder = new TextEncoder();
-  let trigger: HTMLElement | undefined;
-  let kind = 'pricing';
-  let submitting = false;
-  let unseenSuccess = false;
-  let bodyOverflow: string | undefined;
-
-  function updateIntent() {
-    intent.value = planIntents.get(tier.value) ?? kind;
-  }
-
-  function clearError() {
-    for (const field of [contact, name]) {
-      field.removeAttribute('aria-invalid');
-      field.removeAttribute('aria-describedby');
-    }
+  const requestCopy = {
+    demo: { title: 'Delivest', emphasis: 'в деле', intro: 'Оставьте телефон или почту — свяжемся и обсудим вашу сеть.', button: 'Обсудить подключение' },
+    pricing: { title: 'Рассчитаем', emphasis: 'стоимость', intro: 'Оставьте телефон или почту — обсудим оборот франшизы и рассчитаем стоимость подключения и подписки.', button: 'Рассчитать стоимость' },
+  };
+  let selected: keyof typeof requestCopy = 'demo';
+  const open = (kind: string | undefined) => {
+    if (!done.hidden) { form.reset(); form.hidden = false; done.hidden = true; }
+    selected = kind === 'pricing' ? 'pricing' : 'demo';
+    const copy = requestCopy[selected];
+    const emphasis = document.createElement('em');
+    emphasis.textContent = copy.emphasis;
+    title.replaceChildren(`${copy.title} `, emphasis);
+    intro.textContent = copy.intro;
+    submit.textContent = copy.button;
+    intent.value = selected;
     error.hidden = true;
-    error.textContent = '';
-  }
-
-  function showError(message: string, invalidField?: HTMLInputElement) {
-    error.hidden = false;
-    error.textContent = message;
-    if (invalidField) {
-      invalidField.setAttribute('aria-invalid', 'true');
-      invalidField.setAttribute('aria-describedby', 'lead-error');
-    }
-    if (dialog.open) (invalidField ?? submit).focus();
-  }
-
-  function showForm(source: HTMLElement) {
-    kind = source.dataset.lead === 'demo' ? 'demo' : 'pricing';
-    const plan = source.dataset.plan ?? '';
-    if (planIntents.has(plan)) tier.value = plan;
-    updateIntent();
-    clearError();
-    form.hidden = false;
-    done.hidden = true;
-    dialog.setAttribute('aria-labelledby', 'lead-title');
-  }
-
-  function open(source: HTMLElement) {
-    if (dialog.open) return;
-    const showConfirmation = unseenSuccess;
-    if (!submitting && !showConfirmation) showForm(source);
-    trigger = source;
-    bodyOverflow ??= document.body.style.overflow;
+    contact.removeAttribute('aria-invalid');
     dialog.showModal();
     document.body.style.overflow = 'hidden';
-    if (showConfirmation) {
-      unseenSuccess = false;
-      successHeading.focus({ preventScroll: true });
-    } else {
-      if (!submitting) contact.focus({ preventScroll: true });
-      trackGoal('lead_open');
-    }
-  }
-
-  document.querySelectorAll<HTMLElement>('[data-lead]').forEach(source => {
-    source.addEventListener('click', event => { event.preventDefault(); open(source); });
-  });
-  tier.addEventListener('change', updateIntent);
-  dialog.querySelector('[data-new-lead]')?.addEventListener('click', () => {
-    if (!trigger) return;
-    showForm(trigger);
-    contact.focus();
     trackGoal('lead_open');
-  });
-  dialog.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', () => dialog.close()));
-  dialog.addEventListener('close', () => {
-    if (dialog.open) return;
-    document.body.style.overflow = bodyOverflow ?? '';
-    bodyOverflow = undefined;
-    trigger?.focus({ preventScroll: true });
-  });
-  dialog.addEventListener('click', event => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
-      dialog.close();
-    }
+  };
+  document.querySelectorAll<HTMLElement>('[data-lead]').forEach(el => el.addEventListener('click', e => { e.preventDefault(); open(el.dataset.lead); }));
+  dialog.querySelectorAll('[data-close]').forEach(el => el.addEventListener('click', () => dialog.close()));
+  dialog.addEventListener('close', () => { document.body.style.overflow = ''; });
+  // Click on the backdrop closes the dialog
+  dialog.addEventListener('click', e => {
+    const r = dialog.getBoundingClientRect();
+    if (e.target === dialog && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dialog.close();
   });
 
-  function setSubmitting(active: boolean) {
-    submitting = active;
-    submit.disabled = active;
-    contact.readOnly = active;
-    name.readOnly = active;
-    tier.disabled = active;
-    submit.textContent = active ? 'Отправляем…' : 'Отправить заявку';
-  }
-
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (submitting) return;
-    clearError();
-    const contactValue = contact.value.trim();
-    const nameValue = name.value.trim();
-    if (contactValue.length < 5) {
-      showError('Укажите телефон или почту, чтобы мы могли связаться.', contact);
-      return;
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form)) as Record<string, string>;
+    if (data.contact.trim().length < 5) {
+      contact.setAttribute('aria-invalid', 'true');
+      contact.focus();
+      return fail('Укажите телефон или почту, чтобы мы могли связаться.');
     }
-    if (encoder.encode(contactValue).length > 200) {
-      showError('Телефон или почта слишком длинные. Сократите запись и попробуйте ещё раз.', contact);
-      return;
-    }
-    if (encoder.encode(nameValue).length > 120) {
-      showError('Имя слишком длинное. Укажите, как к вам обращаться, или оставьте поле пустым.', name);
-      return;
-    }
-    updateIntent();
-    const payload = {
-      ...currentSession(),
-      name: nameValue,
-      contact: contactValue,
-      intent: intent.value,
-      website: website.value,
-    };
-    setSubmitting(true);
+    contact.removeAttribute('aria-invalid');
+    error.hidden = true;
+    submit.disabled = true;
+    submit.textContent = 'Отправляем…';
     try {
-      await submitLead({ payload, identity, fetcher: fetch, onSaved: () => trackGoal('lead_success') });
-      form.reset();
+      const payload = { ...currentSession(), name: data.name.trim(), contact: data.contact.trim(), intent: data.intent, website: data.website };
+      await submitLead({ payload, identity: requestIdentity, fetcher: fetch, onSaved: () => trackGoal('lead_success') });
       form.hidden = true;
       done.hidden = false;
-      dialog.setAttribute('aria-labelledby', 'lead-success');
-      if (dialog.open) successHeading.focus({ preventScroll: true });
-      else unseenSuccess = true;
     } catch (cause) {
-      setSubmitting(false);
-      const status = (cause as { status?: number } | null)?.status;
-      if (status === 422) {
-        showError('Проверьте данные в форме и попробуйте ещё раз.');
-      } else if (status === 429) {
-        showError('Слишком много попыток. Попробуйте позже. Данные остались в форме.');
-      } else if (!navigator.onLine) {
-        showError('Нет связи. Отправка не подтверждена. Восстановите соединение и повторите.');
-      } else {
-        showError('Отправка не подтверждена. Попробуйте ещё раз. Данные остались в форме.');
-      }
+      if ((cause as { status?: number } | null)?.status === 429) return fail(`Слишком много заявок подряд. Попробуйте позже или напишите в Telegram ${tg}.`);
+      fail(`Не получилось отправить. Напишите нам в Telegram ${tg} или позвоните +7 925 535-52-78.`);
     } finally {
-      if (submitting) setSubmitting(false);
+      submit.disabled = false;
+      submit.textContent = requestCopy[selected].button;
     }
   });
 </script>

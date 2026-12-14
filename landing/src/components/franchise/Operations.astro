@@ -1,79 +1,83 @@
-<section data-franchise-section class="order-flow" id="operations" aria-labelledby="operations-title">
+<section data-franchise-section
+  class="section operations"
+  id="operations"
+  aria-labelledby="operations-title"
+>
   <div class="wrap">
-    <h2 id="operations-title">От меню до выдачи</h2>
-    <ol class="order-steps">
-      <li>
-        <h3>Гость оформляет заказ</h3>
-        <p>Выбирает блюда и способ получения. Видит итоговую стоимость перед оплатой.</p>
-        <button class="shot checkout-screen" type="button" data-enlarge="checkout" aria-label="Увеличить экран оформления">
+    <div class="section-top">
+      <span class="eyebrow">После нажатия «Заказать»</span>
+    </div>
+    <div class="section-heading">
+      <h2 id="operations-title">От оформления<br /><em>до выдачи.</em></h2>
+      <p>
+        Пока гость ждёт заказ, команда видит, что происходит на каждом этапе.
+        Delivest связывает оформление, кухню и доставку.
+      </p>
+    </div>
+    <div class="card-grid">
+      <article class="process-card">
+        <span class="eyebrow">Оформление заказа</span>
+        <h3>Заказ без лишних шагов.</h3>
+        <p>
+          Гость выбирает способ получения и видит детали до подтверждения.
+        </p>
+        <div class="order-status"><i aria-hidden="true"></i>Заказ оформлен</div>
+        <button
+          class="shot checkout-shot"
+          type="button"
+          data-enlarge="checkout"
+          aria-label="Увеличить экран оформления заказа"
+        >
           <img
+            class="light"
             src="/franchise/checkout-light.webp"
-            alt="Оформление заказа с выбором доставки или самовывоза"
+            alt="Экран оформления заказа"
             width="374"
             height="718"
             loading="lazy"
-            decoding="async"
+          />
+          <img
+            class="dark"
+            src="/franchise/checkout-dark.webp"
+            alt="Экран оформления заказа в тёмной теме"
+            width="374"
+            height="718"
+            loading="lazy"
           />
         </button>
-      </li>
-      <li>
-        <h3>Кухня принимает заказ</h3>
-        <p>Команда видит состав заказа на экране кухни и отмечает, что он готов.</p>
-        <button class="shot kitchen-screen" type="button" data-enlarge="kitchen" aria-label="Увеличить экран кухни">
+      </article>
+      <article class="process-card kitchen-card">
+        <span class="eyebrow">Кухня и самовывоз</span>
+        <h3>Команда видит задачу.</h3>
+        <p>
+          Новые заказы и их статус доступны сотрудникам. Повар отмечает, когда
+          заказ можно выдавать.
+        </p>
+        <div class="order-status"><i aria-hidden="true"></i>Новый заказ</div>
+        <button
+          class="shot kitchen-shot"
+          type="button"
+          data-enlarge="kitchen"
+          aria-label="Увеличить экран кухни"
+        >
           <img
+            class="light"
             src="/franchise/kitchen-light.webp"
-            alt="Очередь заказов на экране кухни"
+            alt="Экран заказов кухни"
             width="556"
             height="317"
             loading="lazy"
-            decoding="async"
+          />
+          <img
+            class="dark"
+            src="/franchise/kitchen-dark.webp"
+            alt="Экран заказов кухни в тёмной теме"
+            width="556"
+            height="317"
+            loading="lazy"
           />
         </button>
-      </li>
-      <li class="handover">
-        <h3>Заказ передают гостю</h3>
-        <p>На самовывозе команда отмечает выдачу. Для доставки видно, готовится заказ или уже в пути.</p>
-      </li>
-    </ol>
+      </article>
+    </div>
   </div>
 </section>
-
-<style>
-  .order-flow { background: #f5eee8; }
-  .order-flow .wrap { padding-block: clamp(36px, 5vw, 72px); }
-  h2 { margin: 0 0 30px; }
-  .order-steps {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    list-style: none;
-    counter-reset: steps;
-    margin: 0;
-    padding: 0;
-  }
-  li { counter-increment: steps; min-width: 0; padding: clamp(18px, 2.4vw, 32px); background: #fffaf5; border: 1px solid #e8d9d0; border-radius: 12px; }
-  li::before {
-    content: counter(steps);
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    margin-bottom: 16px;
-    border-radius: 50%;
-    color: #48010c;
-    background: #f0d7b1;
-    font-weight: 700;
-  }
-  h3 { font-size: clamp(21px, 2vw, 28px); }
-  p { color: #603e40; max-width: 33ch; margin: 8px 0 0; }
-  .order-steps .shot { margin-top: 20px; border: 4px solid #43242b; border-radius: 10px; overflow: hidden; background: #f2e5df; }
-  .checkout-screen { width: min(100%, 150px); }
-  .checkout-screen img { aspect-ratio: 374 / 718; }
-  .kitchen-screen { width: 100%; }
-  .kitchen-screen img { aspect-ratio: 556 / 317; }
-  .handover { background: #eddfd7; }
-  @media (max-width: 760px) {
-    .order-steps { grid-template-columns: minmax(0, 1fr); }
-    .kitchen-screen { max-width: 420px; }
-  }
-</style>

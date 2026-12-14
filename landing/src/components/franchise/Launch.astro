@@ -1,46 +1,29 @@
----
-import branchScreen from '../../assets/screens/admin-branch.webp';
----
-<section data-franchise-section class="branches" id="launch" aria-labelledby="launch-title">
-  <div class="wrap branch-layout">
-    <div>
-      <h2 id="launch-title">Свои настройки для каждой точки</h2>
-      <p>Меняйте меню, цены, часы работы и зоны доставки отдельно для каждого филиала.</p>
-      <p>Например, у одной точки может быть только самовывоз, у другой — доставка по своему району.</p>
-    </div>
-    <button class="shot branch-screen" type="button" data-enlarge="branch" aria-label="Увеличить экран настроек филиала">
-      <img
-        src={branchScreen.src}
-        alt="Настройки филиала в админке Delivest"
-        width={branchScreen.width}
-        height={branchScreen.height}
-        style={`aspect-ratio: ${branchScreen.width} / ${branchScreen.height}`}
-        loading="lazy"
-        decoding="async"
-      />
+<section data-franchise-section
+  class="photo-split launch"
+  id="launch"
+  aria-labelledby="launch-title"
+>
+  <div class="photo">
+    <img
+      src="/franchise/launch.webp"
+      alt="Команда ресторана готовится к работе"
+      width="1536"
+      height="1024"
+      loading="lazy"
+    />
+  </div>
+  <div class="photo-copy">
+    <span class="eyebrow pale">Для сети филиалов</span>
+    <h2 id="launch-title">
+      Одна сеть.<br /><em>Свои условия у каждой точки.</em>
+    </h2>
+    <p>
+      Все филиалы — в одной системе. Для каждой точки — своё меню, цены,
+      график и зоны доставки.
+    </p>
+    <p class="launch-support">Настройка каждой точки входит в работы по запуску. После него сопровождаем сеть на обоих тарифах.</p>
+    <button class="pill cream" type="button" data-lead="pricing">
+      Обсудить подключение <span>↗</span>
     </button>
   </div>
 </section>
-
-<style>
-  .branches { background: #fcf4ec; border-block: 1px solid #e8d9d0; }
-  .branch-layout {
-    display: grid;
-    padding-block: clamp(40px, 6vw, 86px);
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: clamp(22px, 6vw, 84px);
-    align-items: center;
-  }
-  h2 { max-width: 15ch; }
-  p { max-width: 41ch; margin: 14px 0 0; color: #603e40; }
-  .branch-layout .branch-screen {
-    width: 100%;
-    max-width: 500px;
-    justify-self: center;
-    overflow: hidden;
-    background: #ebdfd9;
-    border: 5px solid #43242b;
-    border-radius: 12px;
-  }
-  @media (max-width: 760px) { .branch-layout { grid-template-columns: minmax(0, 1fr); } }
-</style>
