@@ -3,12 +3,22 @@ defmodule Bastion.Releases.Managed do
 
   @api "https://api.github.com/repos/ShafranovKirill/delivest"
   @digest ~r/\Asha256:([0-9a-f]{64})\z/
-  @version ~r/\A[0-9]+\.[0-9]+\.[0-9]+\z/
+  @version ~r/\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z/
+  @sha ~r/\A[0-9a-f]{64}\z/
 
   @max_package_bytes 1_048_576
   @max_upgrade_steps 12
 
   def latest, do: release("#{@api}/releases/latest")
+
+  def stable_version?(version), do: is_binary(version) and Regex.match?(@version, version)
+
+  def valid_package?(version, url, sha) do
+    stable_version?(version) and
+      url ==
+        "https://github.com/ShafranovKirill/delivest/releases/download/v#{version}/delivest-deploy-#{version}.tar.gz" and
+      is_binary(sha) and Regex.match?(@sha, sha)
+  end
 
   def catalog do
     with {:ok, release} <- latest() do
@@ -34,7 +44,7 @@ defmodule Bastion.Releases.Managed do
   end
 
   def next(current) when is_binary(current) do
-    with true <- Regex.match?(@version, current),
+    with true <- stable_version?(current),
          {:ok, release} <- latest() do
       next(release, current, @max_upgrade_steps)
     else
@@ -75,14 +85,12 @@ defmodule Bastion.Releases.Managed do
     with {:ok, release} <- fetch(endpoint),
          %{"tag_name" => "v" <> version, "draft" => false, "prerelease" => false} <- release,
          true <- is_nil(expected_version) or expected_version == version,
-         true <- Regex.match?(@version, version) and is_binary(release["published_at"]),
+         true <- stable_version?(version) and is_binary(release["published_at"]),
          assets when is_list(assets) <- release["assets"],
          [asset] <- Enum.filter(assets, &package?(&1, version)),
          %{"digest" => digest, "browser_download_url" => url} <- asset,
          [_, sha] <- Regex.run(@digest, digest),
-         true <-
-           url ==
-             "https://github.com/ShafranovKirill/delivest/releases/download/v#{version}/delivest-deploy-#{version}.tar.gz" do
+         true <- valid_package?(version, url, sha) do
       {:ok, %{version: version, url: url, sha256: sha}}
     else
       {:error, _} = error -> error
@@ -112,7 +120,7 @@ defmodule Bastion.Releases.Managed do
          {:ok, %{"base_version" => base, "compatibility" => compatibility}}
          when is_binary(base) and compatibility in ["compatible", "incompatible"] <-
            Jason.decode(json),
-         true <- Regex.match?(@version, base) and Bastion.Releases.newer?(release.version, base) do
+         true <- stable_version?(base) and Bastion.Releases.newer?(release.version, base) do
       {:ok, %{base: base, compatible?: compatibility == "compatible"}}
     else
       _ -> {:error, :no_upgrade_path}

@@ -1,15 +1,20 @@
 defmodule Bastion.Domains.FinalizeWorker do
-  use Oban.Worker, queue: :default, max_attempts: 5
+  use Oban.Worker,
+    queue: :provisioning,
+    max_attempts: 5,
+    unique: [period: :infinity, states: :incomplete, keys: [:operation_id]]
 
-  alias Bastion.{Domains, Repo}
+  alias Bastion.{Domains, Nodes, Repo}
   alias Bastion.Nodes.Operation
 
   @impl true
   def perform(%Oban.Job{args: %{"operation_id" => id}}) do
-    case Repo.get(Operation, id) do
-      %Operation{} = operation ->
-        case Domains.complete_operation(operation) do
-          {:error, reason} when reason in [:https_unverified, :release_unconfirmed] ->
+    with %Operation{action: action, status: status} = operation <- Repo.get(Operation, id),
+         true <- action in ~w(domain_prepare domain_release) and status in ~w(ok error),
+         true <- Nodes.deliverable?(operation) do
+      case Domains.complete_operation(operation) do
+        {:error, reason} when reason in [:https_unverified, :release_unconfirmed] ->
+          failed =
             operation
             |> Ecto.Changeset.change(
               status: "error",
@@ -18,17 +23,17 @@ defmodule Bastion.Domains.FinalizeWorker do
             )
             |> Repo.update!()
 
-            :ok
+          Domains.complete_operation(failed)
+          :ok
 
-          {:error, reason} ->
-            {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
 
-          _ ->
-            :ok
-        end
-
-      _ ->
-        :ok
+        _ ->
+          :ok
+      end
+    else
+      _ -> :ok
     end
   end
 end

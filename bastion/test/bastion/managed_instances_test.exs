@@ -279,15 +279,24 @@ defmodule Bastion.ManagedInstancesTest do
     id = Ecto.UUID.generate()
     attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
     {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
-
-    assert :ok = ManagedInstances.advance(operation.id)
-    operation = Repo.get!(Operation, operation.id)
-    assert operation.status == "pending"
-    assert operation.progress["stage"] == "dns_ready"
-
     args = operation.args
+    operation_id = operation.id
+    test_pid = self()
+
+    Req.Test.set_req_test_to_shared()
+    on_exit(fn -> Req.Test.set_req_test_to_private() end)
 
     Req.Test.stub(Bastion.Http, fn conn ->
+      if conn.host == "cafe.delivest.ru" do
+        send(test_pid, {:https_started, self()})
+
+        receive do
+          :continue_https -> :ok
+        after
+          3_000 -> raise "HTTPS test probe was not released"
+        end
+      end
+
       binding_id =
         case conn.host do
           "cafe.delivest.ru" -> args["site_binding_id"]
@@ -299,6 +308,32 @@ defmodule Bastion.ManagedInstancesTest do
       |> Plug.Conn.put_resp_header("x-delivest-binding-id", binding_id)
       |> Plug.Conn.send_resp(200, "ready")
     end)
+
+    handler = {__MODULE__, make_ref()}
+    finalizer = Oban.Worker.to_string(Bastion.ManagedInstances.FinalizeWorker)
+
+    :telemetry.attach(
+      handler,
+      [:oban, :job, :stop],
+      fn
+        _,
+        _,
+        %{job: %{worker: ^finalizer, args: %{"operation_id" => ^operation_id}}, state: :success},
+        pid ->
+          send(pid, :finalization_finished)
+
+        _, _, _, _ ->
+          :ok
+      end,
+      test_pid
+    )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
+    Nodes.subscribe_commands(node.id)
+    start_oban_provisioning()
+
+    assert_receive {:push_operation, %Operation{id: ^operation_id, status: "pending"}}, 3_000
+    assert Repo.get!(Operation, operation_id).progress["stage"] == "dns_ready"
 
     assert {:ok, %{status: "waiting_external", progress: %{"stage" => "verifying"}}} =
              Nodes.update_operation(node.id, operation.id, "command_result", %{
@@ -312,6 +347,7 @@ defmodule Bastion.ManagedInstancesTest do
                }
              })
 
+    assert_receive {:https_started, worker}, 3_000
     assert {:error, :busy} = Nodes.queue(id, "start", "owner", %{})
 
     assert {:ok, %{status: "waiting_external", progress: %{"stage" => "verifying"}}} =
@@ -320,8 +356,10 @@ defmodule Bastion.ManagedInstancesTest do
                "result" => %{"stage" => "ready"}
              })
 
-    assert %{success: success, failure: 0} = Oban.drain_queue(queue: :default)
-    assert success >= 1
+    assert [_job] = Repo.all(from j in Oban.Job, where: j.worker == ^finalizer)
+
+    send(worker, :continue_https)
+    assert_receive :finalization_finished, 3_000
     assert Repo.get!(Operation, operation.id).status == "ok"
     assert Repo.get!(Operation, operation.id).progress["finalized"] == true
     assert Enum.all?(ManagedInstances.bindings(id), &(&1.state == "connected"))
@@ -334,6 +372,104 @@ defmodule Bastion.ManagedInstancesTest do
     assert Repo.get!(Operation, operation.id).status == "ok"
     assert Enum.all?(ManagedInstances.bindings(id), &(&1.state == "connected"))
     assert Repo.get!(Operation, operation.id).status == "ok"
+  end
+
+  defp start_oban_provisioning do
+    config = Application.fetch_env!(:bastion, Oban)
+    queues = config |> Keyword.fetch!(:queues) |> Keyword.take([:provisioning])
+    assert queues != []
+
+    start_supervised!(
+      {Oban,
+       name: __MODULE__.Oban,
+       repo: Keyword.fetch!(config, :repo),
+       engine: Keyword.fetch!(config, :engine),
+       queues: queues,
+       notifier: Oban.Notifiers.PG,
+       peer: {Oban.Peers.Isolated, leader?: true},
+       stager: [interval: 25]}
+    )
+  end
+
+  test "dispatch reconciliation restores missing finalization for the current placement only" do
+    node = ready_node("pilot")
+
+    operations =
+      for name <- ~w(current old) do
+        id = Ecto.UUID.generate()
+
+        assert {:ok, operation, _} =
+                 ManagedInstances.create(
+                   %{
+                     "node_id" => node.id,
+                     "name" => name,
+                     "short_name" => name,
+                     "instance_id" => id
+                   },
+                   "owner"
+                 )
+
+        assert :ok = ManagedInstances.advance(operation.id)
+
+        placement = Nodes.placement_for(id)
+
+        assert {:ok, %{status: "waiting_external", progress: %{"stage" => "verifying"}}} =
+                 Nodes.update_operation(node.id, operation.id, "command_result", %{
+                   "status" => "ok",
+                   "result" => %{
+                     "stage" => "ready",
+                     "instance_id" => id,
+                     "project_name" => placement.project_name,
+                     "gateway_port" => placement.gateway_port,
+                     "release_version" => operation.args["release_version"]
+                   }
+                 })
+
+        if name == "old" do
+          placement |> Ecto.Changeset.change(revision: placement.revision + 1) |> Repo.update!()
+        end
+
+        operation
+      end
+
+    [operation, stale] = operations
+    worker = Bastion.ManagedInstances.FinalizeWorker
+    worker_name = Oban.Worker.to_string(worker)
+    assert {2, _} = Repo.delete_all(from j in Oban.Job, where: j.worker == ^worker_name)
+
+    for existing <- operations do
+      assert {:ok, _} =
+               %{operation_id: existing.id} |> worker.new(queue: :default) |> Oban.insert()
+    end
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      purpose =
+        %{
+          "current.delivest.ru" => "site",
+          "api-current.delivest.ru" => "api",
+          "media-current.delivest.ru" => "media"
+        }[conn.host]
+
+      binding_id = operation.args["#{purpose}_binding_id"]
+
+      conn
+      |> Plug.Conn.put_resp_header("x-delivest-binding-id", binding_id)
+      |> Plug.Conn.send_resp(200, "ready")
+    end)
+
+    assert :ok = Bastion.Nodes.DispatchWorker.perform(%Oban.Job{})
+    assert :ok = Bastion.Nodes.DispatchWorker.perform(%Oban.Job{})
+
+    assert [%Oban.Job{args: %{"operation_id" => id}}] =
+             Repo.all(
+               from j in Oban.Job, where: j.worker == ^worker_name and j.queue == "provisioning"
+             )
+
+    assert id == operation.id
+    assert %{failure: 0} = Oban.drain_queue(queue: :provisioning)
+    assert Repo.get!(Operation, operation.id).status == "ok"
+    assert Repo.get!(Operation, stale.id).status == "waiting_external"
+    assert Repo.aggregate(from(j in Oban.Job, where: j.queue == "default"), :count) == 2
   end
 
   test "creation publishes all three addresses before waiting for public DNS" do
@@ -351,6 +487,25 @@ defmodule Bastion.ManagedInstancesTest do
     assert_receive {:dns_add, {"delivest.ru", "media-cafe", "A", "8.8.8.8"}}
     assert_receive {:dns_lookup, "cafe.delivest.ru"}
     assert Repo.get!(Operation, operation.id).progress["stage"] == "waiting_dns"
+  end
+
+  test "a queued provision job skips DNS after the placement revision changes" do
+    Application.put_env(:bastion, :test_dns_pid, self())
+    node = ready_node("stale-provision")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+
+    placement = Nodes.placement_for(id)
+    placement |> Ecto.Changeset.change(revision: placement.revision + 1) |> Repo.update!()
+
+    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :provisioning)
+    refute_received {:dns_zone_checked, _zone}
+    refute_received {:dns_add, _record}
+    refute_received {:dns_lookup, _host}
+
+    assert %{status: "waiting_external", progress: %{"stage" => "waiting_dns"}} =
+             Repo.get!(Operation, operation.id)
   end
 
   test "creation publishes every A and AAAA record before DNS propagation checks" do
@@ -521,7 +676,7 @@ defmodule Bastion.ManagedInstancesTest do
     assert Repo.get!(Operation, activation.id).status == "waiting_external"
     assert {:error, :busy} = Nodes.queue(id, "stop", "owner", %{})
 
-    assert %{success: success, failure: 0} = Oban.drain_queue(queue: :default)
+    assert %{success: success, failure: 0} = Oban.drain_queue(queue: :provisioning)
     assert success >= 1
     assert Repo.get!(Domains.Binding, new_binding.id).primary
     refute Repo.get!(Domains.Binding, args["site_binding_id"]).primary
@@ -560,7 +715,7 @@ defmodule Bastion.ManagedInstancesTest do
         }
       })
 
-    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :default)
+    assert %{success: 1, failure: 0} = Oban.drain_queue(queue: :provisioning)
     assert Repo.get!(Domains.Binding, args["site_binding_id"]).primary
     refute Repo.get!(Domains.Binding, new_binding.id).primary
     assert Repo.get!(Bastion.Instances.Instance, id).hosts["site"] == "cafe.delivest.ru"
@@ -603,7 +758,7 @@ defmodule Bastion.ManagedInstancesTest do
              })
 
     assert {:error, :busy} = Nodes.queue(id, "stop", "owner", %{})
-    assert %{success: success, failure: 0} = Oban.drain_queue(queue: :default)
+    assert %{success: success, failure: 0} = Oban.drain_queue(queue: :provisioning)
     assert success >= 1
     assert Repo.get!(Operation, retry.id).status == "ok"
     assert Repo.get!(Operation, retry.id).progress["finalized"] == true
@@ -688,7 +843,7 @@ defmodule Bastion.ManagedInstancesTest do
         }
       })
 
-    %{success: _, failure: 0} = Oban.drain_queue(queue: :default)
+    %{success: _, failure: 0} = Oban.drain_queue(queue: :provisioning)
     {node, id, args}
   end
 
@@ -717,7 +872,7 @@ defmodule Bastion.ManagedInstancesTest do
         }
       })
 
-    %{success: 1, failure: 0} = Oban.drain_queue(queue: :default)
+    %{success: 1, failure: 0} = Oban.drain_queue(queue: :provisioning)
     Repo.get!(Domains.Binding, binding.id)
   end
 

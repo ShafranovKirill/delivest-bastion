@@ -1,5 +1,8 @@
 defmodule Bastion.ManagedInstances.ProvisionWorker do
-  use Oban.Worker, queue: :default, max_attempts: 1
+  use Oban.Worker,
+    queue: :provisioning,
+    max_attempts: 1,
+    unique: [period: :infinity, states: :incomplete, keys: [:operation_id]]
 
   @impl true
   def perform(%Oban.Job{args: %{"operation_id" => id}}) do
