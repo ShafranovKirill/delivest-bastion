@@ -1,34 +1,86 @@
 defmodule Bastion.Landing.LeadNotification do
   use Oban.Worker, queue: :checks, max_attempts: 3
-  alias Bastion.{Repo, Telegram}
-  alias Bastion.Landing.Lead
+
+  import Ecto.Query
+  require Logger
+  alias Bastion.{Landing, Repo, Telegram, TelegramDelivery}
+  alias Bastion.Landing.{Lead, LeadDelivery}
+
+  # Capture recipients and enqueue in the same transaction that owns the lead.
+  def capture_recipients(%Lead{} = lead) do
+    with {:ok, _} <- Repo.update(Ecto.Changeset.change(lead, telegram_recipients_captured: true)) do
+      Enum.reduce_while(recipient_ids(), :ok, fn chat_id, :ok ->
+        case enqueue_delivery(lead.id, chat_id) do
+          {:ok, _job} -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+      end)
+    end
+  end
+
+  def deliveries(lead_id) do
+    Repo.all(from d in LeadDelivery, where: d.lead_id == ^lead_id, order_by: d.id)
+  end
 
   @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"lead_delivery_id" => id}}) do
+    case Repo.get(LeadDelivery, id) do
+      nil -> :ok
+      delivery -> TelegramDelivery.deliver(delivery, fn -> prepare_request(delivery) end)
+    end
+  end
+
+  def perform(%Oban.Job{args: %{"lead_id" => id}, attempt: 1}) do
+    case Repo.transaction(fn -> capture_legacy_recipients(id) end) do
+      {:ok, :ok} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def perform(%Oban.Job{args: %{"lead_id" => id}}) do
     case Repo.get(Lead, id) do
-      nil ->
+      %Lead{telegram_recipients_captured: false} ->
+        Logger.warning("Legacy Telegram delivery needs review lead_id=#{id} state=unknown")
+        {:cancel, :recipient_snapshot_missing}
+
+      _ ->
         :ok
-
-      lead ->
-        recipients = Bastion.Landing.settings().telegram_chat_ids
-        recipients = if recipients == [], do: [Telegram.chat_id()], else: recipients
-
-        if Telegram.token() && Enum.any?(recipients, & &1) do
-          text =
-            "Новая заявка с лендинга: #{lead.name} / #{lead.contact}" <>
-              if(lead.intent, do: " / #{lead.intent}", else: "")
-
-          results =
-            Enum.reject(recipients, &is_nil/1)
-            |> Enum.map(&Telegram.send_message(text, %{chat_id: &1}))
-
-          case Enum.find(results, &match?({:error, _}, &1)) do
-            nil -> :ok
-            error -> error
-          end
-        else
-          :ok
-        end
     end
+  end
+
+  defp capture_legacy_recipients(id) do
+    case Repo.one(from l in Lead, where: l.id == ^id, lock: "FOR UPDATE") do
+      %Lead{telegram_recipients_captured: false} = lead ->
+        case capture_recipients(lead) do
+          :ok -> :ok
+          {:error, reason} -> Repo.rollback(reason)
+        end
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp enqueue_delivery(lead_id, chat_id) do
+    with {:ok, delivery} <- Repo.insert(%LeadDelivery{lead_id: lead_id, chat_id: chat_id}) do
+      Oban.insert(new(%{lead_delivery_id: delivery.id}))
+    end
+  end
+
+  defp prepare_request(delivery) do
+    if delivery.chat_id in recipient_ids() and Repo.get(Lead, delivery.lead_id) do
+      params = URI.encode_query(%{tab: "leads", lead: delivery.lead_id})
+      url = BastionWeb.Endpoint.url() <> "/landing?" <> params
+      {:send, delivery.chat_id, "Новая заявка с лендинга №#{delivery.lead_id}\n#{url}"}
+    else
+      :cancelled
+    end
+  end
+
+  defp recipient_ids do
+    ids = Landing.settings().telegram_chat_ids
+    ids = if ids == [], do: [Telegram.chat_id()], else: ids
+
+    ids |> Enum.reject(&is_nil/1) |> Enum.map(&to_string/1) |> Enum.uniq()
   end
 end

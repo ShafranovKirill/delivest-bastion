@@ -10,6 +10,7 @@ defmodule Bastion.Landing.Lead do
     field :intent, :string
     field :status, :string, default: "new"
     field :attribution, :map, default: %{}
+    field :telegram_recipients_captured, :boolean, default: false
     timestamps(type: :utc_datetime)
   end
 

@@ -2,7 +2,7 @@ defmodule BastionWeb.LandingLive do
   use BastionWeb, :live_view
 
   alias Bastion.Landing
-  alias Bastion.Landing.{Settings, Yandex}
+  alias Bastion.Landing.{LeadNotification, Settings, Yandex}
 
   import BastionWeb.Shared.InfrastructureComponents,
     only: [infrastructure_dialog: 1, infrastructure_feedback: 1]
@@ -134,9 +134,13 @@ defmodule BastionWeb.LandingLive do
   end
 
   defp load(%{assigns: %{tab: "leads", lead_id: lead_id, period: period}} = socket) do
-    leads = Landing.list_leads(period)
+    lead = Landing.get_lead(lead_id)
 
-    assign(socket, leads: leads, lead: Enum.find(leads, &(to_string(&1.id) == lead_id)))
+    assign(socket,
+      leads: Landing.list_leads(period),
+      lead: lead,
+      deliveries: if(lead, do: LeadNotification.deliveries(lead.id), else: [])
+    )
   end
 
   defp load(%{assigns: %{period: period}} = socket) do
@@ -157,6 +161,13 @@ defmodule BastionWeb.LandingLive do
       attributed_leads: attributed_leads
     )
   end
+
+  defp delivery_label("pending"), do: "Ожидает отправки"
+  defp delivery_label("sending"), do: "Отправляется"
+  defp delivery_label("delivered"), do: "Доставлено"
+  defp delivery_label("failed"), do: "Не отправлено"
+  defp delivery_label("unknown"), do: "Требуется сверка с чатом"
+  defp delivery_label("cancelled"), do: "Отправка отменена"
 
   defp settings_changeset(socket, params) do
     Settings.changeset(
@@ -392,6 +403,16 @@ defmodule BastionWeb.LandingLive do
                   <dt>Запрос</dt><dd class="break-words">{intent_label(@lead.intent)}</dd>
                   <dd :if={@lead.intent && @lead.intent not in ~w(pricing demo)} class="break-words">
                     {@lead.intent}
+                  </dd>
+                </div>
+                <div :if={@lead.telegram_recipients_captured} class="col-span-full">
+                  <dt>Уведомления Telegram</dt>
+                  <dd :if={@deliveries == []}>Получатели не настроены</dd>
+                  <dd :for={delivery <- @deliveries} id={"lead-delivery-#{delivery.id}"}>
+                    Чат {delivery.chat_id} · {delivery_label(delivery.state)}
+                    <span :if={delivery.telegram_message_id}>
+                      (сообщение №{delivery.telegram_message_id})
+                    </span>
                   </dd>
                 </div>
               </dl>
