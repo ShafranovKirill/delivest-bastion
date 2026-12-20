@@ -377,7 +377,7 @@ defmodule BastionWeb.LandingLive do
                   </td>
                   <td data-label="Дата">{local_time(lead.inserted_at)}</td>
                   <td data-label="Запрос">{intent_label(lead.intent)}</td>
-                  <td data-label="Источник">{lead.attribution["utm_source"] || "Прямой"}</td>
+                  <td data-label="Источник">{source_label(lead.attribution)}</td>
                 </tr>
               </tbody>
             </table>
@@ -434,6 +434,9 @@ defmodule BastionWeb.LandingLive do
               </.form>
               <.infrastructure_feedback feedback={@lead_feedback} />
               <h3 class="font-semibold text-sm">Атрибуция</h3>
+              <p :if={franchise_source(@lead.attribution)} class="bs-infra-muted text-sm">
+                Источник: {franchise_source(@lead.attribution)}
+              </p>
               <p :if={map_size(@lead.attribution) == 0} class="bs-infra-muted text-sm">
                 Прямой переход.
               </p>
@@ -578,5 +581,28 @@ defmodule BastionWeb.LandingLive do
       <dd class="mt-1 text-lg font-semibold tabular-nums">{@value}</dd>
     </div>
     """
+  end
+
+  defp source_label(attribution),
+    do: franchise_source(attribution) || attribution["utm_source"] || "Прямой"
+
+  defp franchise_source(%{
+         "utm_medium" => "referral",
+         "utm_campaign" => name,
+         "utm_content" => placement,
+         "utm_source" => site
+       })
+       when is_binary(name) and name != "" and is_binary(site) and site != "" do
+    case placement do
+      "delivest_sidebar" -> franchise_source_label(name, site, "Сайдбар")
+      "delivest_footer" -> franchise_source_label(name, site, "Подвал сайта")
+      _ -> nil
+    end
+  end
+
+  defp franchise_source(_), do: nil
+
+  defp franchise_source_label(name, site, placement) do
+    if name == site, do: "#{site} · #{placement}", else: "#{name} · #{site} · #{placement}"
   end
 end

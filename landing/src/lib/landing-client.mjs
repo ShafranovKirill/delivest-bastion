@@ -38,8 +38,7 @@ export function createSession({ storage, location, referrer = '', now = Date.now
     memory = value;
     try { storage?.setItem(SESSION_KEY, JSON.stringify(value)); } catch { /* in-memory fallback */ }
   };
-  const attribution = () => {
-    const params = new URL(location.href).searchParams;
+  const attribution = (params = new URL(location.href).searchParams) => {
     const values = Object.fromEntries(ATTRIBUTION_KEYS.map(key => [key, boundedAttribution(params.get(key) || '')]));
     let safeReferrer = '';
     try { const url = new URL(referrer); safeReferrer = url.origin + url.pathname; } catch { /* no referrer */ }
@@ -50,7 +49,21 @@ export function createSession({ storage, location, referrer = '', now = Date.now
     const previous = get();
     const valid = previous && typeof previous.id === 'string' && previous.attribution && typeof previous.touched === 'number'
       && time >= previous.touched && time - previous.touched < SESSION_LIFETIME;
-    const current = valid ? { ...previous, touched: time } : { id: uuid(), touched: time, attribution: attribution() };
+    let incoming;
+    let newReferral = false;
+    if (!memory && valid) {
+      const params = new URL(location.href).searchParams;
+      const source = params.get('utm_source') || '';
+      const campaign = params.get('utm_campaign') || '';
+      if (params.get('utm_medium') === 'referral'
+        && (params.get('utm_content') === 'delivest_sidebar' || params.get('utm_content') === 'delivest_footer')
+        && source && campaign) {
+        incoming = attribution(params);
+        newReferral = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content']
+          .some(key => incoming[key] !== previous.attribution[key]);
+      }
+    }
+    const current = valid && !newReferral ? { ...previous, touched: time } : { id: uuid(), touched: time, attribution: incoming || attribution() };
     put(current);
     return { session_id: current.id, ...current.attribution };
   };
