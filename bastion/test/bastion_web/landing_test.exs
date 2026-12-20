@@ -50,6 +50,63 @@ defmodule BastionWeb.LandingTest do
     assert html =~ ~s(id="landing-overview")
   end
 
+  test "franchise referrals show a readable source and retain raw attribution", %{conn: conn} do
+    for {placement, label} <- [
+          {"delivest_sidebar", "Сайдбар"},
+          {"delivest_footer", "Подвал сайта"}
+        ] do
+      attrs =
+        lead()
+        |> Map.put("request_id", placement)
+        |> Map.put("name", "Иван")
+        |> Map.merge(%{
+          "utm_source" => "partner.example",
+          "utm_medium" => "referral",
+          "utm_campaign" => "Кафе и Бар",
+          "utm_content" => placement
+        })
+
+      assert {:ok, saved} = Landing.record_lead(attrs)
+      path = "/landing?tab=leads&lead=#{saved.id}"
+      {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), path)
+
+      assert html =~ "Иван"
+      assert html =~ ~s(data-label="Источник">Кафе и Бар · partner.example · #{label}</td>)
+      assert html =~ "Источник: Кафе и Бар · partner.example · #{label}"
+      assert html =~ placement
+      assert html =~ "referral"
+      assert html =~ "Кафе и Бар"
+    end
+  end
+
+  test "franchise source omits a duplicate site name", %{conn: conn} do
+    attrs =
+      Map.merge(lead(), %{
+        "utm_source" => "partner.example",
+        "utm_medium" => "referral",
+        "utm_campaign" => "partner.example",
+        "utm_content" => "delivest_footer"
+      })
+
+    assert {:ok, saved} = Landing.record_lead(attrs)
+
+    {:ok, _, html} =
+      live(init_test_session(conn, %{"admin" => "admin"}), "/landing?tab=leads&lead=#{saved.id}")
+
+    assert html =~ ~s(data-label="Источник">partner.example · Подвал сайта</td>)
+    refute html =~ "partner.example · partner.example"
+  end
+
+  test "ad sources retain their existing label", %{conn: conn} do
+    attrs = Map.merge(lead(), %{"utm_medium" => "cpc", "utm_campaign" => "42"})
+    assert {:ok, saved} = Landing.record_lead(attrs)
+    path = "/landing?tab=leads&lead=#{saved.id}"
+    {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), path)
+
+    assert html =~ ~s(data-label="Источник">yandex</td>)
+    refute html =~ "Источник: yandex"
+  end
+
   test "events validate and deduplicate", %{conn: conn} do
     assert %{"ok" => true} = conn |> post("/api/landing/events", event()) |> json_response(202)
     assert %{"ok" => true} = conn |> post("/api/landing/events", event()) |> json_response(202)

@@ -32,6 +32,39 @@ test('session preserves first attribution, slides for 30 minutes, then rotates',
   assert.equal(session().utm_source, 'other');
 });
 
+test('a different storefront referral starts a session on a new page entry', () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const url = (source, placement, brand = 'Café & Бар') => `https://delivest.ru/?utm_source=${source}&utm_medium=referral&utm_campaign=${encodeURIComponent(brand)}&utm_content=${placement}`;
+  const session = href => createSession({ storage, location: { href }, now: () => 1000, uuid: id });
+  const direct = session('https://delivest.ru/?utm_source=yandex')();
+  const sidebar = session(url('shop.example.com', 'delivest_sidebar'))();
+  assert.notEqual(sidebar.session_id, direct.session_id);
+  assert.equal(sidebar.utm_source, 'shop.example.com');
+  assert.equal(sidebar.utm_content, 'delivest_sidebar');
+  assert.equal(sidebar.utm_campaign, 'Café & Бар');
+  assert.deepEqual(session(url('shop.example.com', 'delivest_sidebar'))(), sidebar);
+  const footer = session(url('shop.example.com', 'delivest_footer'))();
+  assert.notEqual(footer.session_id, sidebar.session_id);
+  const otherStore = session(url('other.example.com', 'delivest_footer'))();
+  assert.notEqual(otherStore.session_id, footer.session_id);
+  assert.equal(otherStore.utm_source, 'other.example.com');
+  const otherBrand = session(url('other.example.com', 'delivest_footer', 'New Brand'))();
+  assert.notEqual(otherBrand.session_id, otherStore.session_id);
+  assert.equal(otherBrand.utm_campaign, 'New Brand');
+});
+
+test('a later event on the same page keeps the lead session and first attribution', () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const location = { href: 'https://delivest.ru/?utm_source=shop.example.com&utm_medium=referral&utm_campaign=brand&utm_content=delivest_sidebar' };
+  const session = createSession({ storage, location, now: () => 1000, uuid: id });
+  const first = session();
+  location.href = 'https://delivest.ru/?utm_source=other.example.com&utm_medium=referral&utm_campaign=brand&utm_content=delivest_footer';
+  assert.deepEqual(session(), first);
+  assert.deepEqual(createSession({ storage, location: { href: 'https://delivest.ru/?utm_source=ads&utm_medium=cpc' }, now: () => 1000, uuid: id })(), first);
+});
+
 test('attribution is bounded before sending a lead', () => {
   const session = createSession({
     location: { href: `https://delivest.ru/?utm_source=${'x'.repeat(1000)}` },
