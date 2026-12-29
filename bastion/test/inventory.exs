@@ -1,0 +1,39 @@
+defmodule Bastion.InventoryTest do
+  use Bastion.DataCase, async: false
+  alias Bastion.{Inventory, Instances, Landing, Checks.Worker}
+
+  test "baseline on 5ab3fb4" do
+    {nodes, managed, agent} = Inventory.fleet()
+    assert length(nodes) == 2 and length(managed) == 3 and agent.transport != "node"
+    assert map_size(Bastion.Nodes.active_placements()) == 3
+    owner = self()
+
+    for delay <- [0, 100, 0, 100, 0, 100] do
+      Req.Test.stub(Bastion.Http, fn c ->
+        send(owner, {:hit, c.host, c.request_path})
+        if c.host == "north.test", do: Process.sleep(delay)
+
+        if c.request_path == "/ready",
+          do: Req.Test.json(c, %{"status" => "ok"}),
+          else: Plug.Conn.send_resp(c, 200, ~s(<div id="app"></div>))
+      end)
+
+      {us, :ok} = :timer.tc(fn -> Worker.perform(%{}) end)
+
+      hits =
+        for _ <- 1..8 do
+          assert_received {:hit, h, p}
+          {h, p}
+        end
+
+      assert length(Enum.uniq(hits)) == 8
+      assert Enum.count(Instances.list_instances(), & &1.checked_at) == 4
+      IO.inspect({delay, us}, label: "delay_ms, cycle_us")
+    end
+
+    rows = Inventory.leads()
+    assert Repo.aggregate(Landing.Lead, :count) == 205
+    assert length(Landing.list_leads()) == 200
+    assert Landing.get_lead(to_string(List.last(rows).id)) == List.last(rows)
+  end
+end
