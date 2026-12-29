@@ -65,7 +65,7 @@ defmodule BastionWeb.Measurement do
         Последний полный цикл за три минуты · {Fleet.time(@last_complete)}
       </p>
       <.link class="bs-link block" navigate="/monitoring/incidents?state=open">Открытые инциденты · {@open}</.link>
-      <.link class="bs-link block" navigate="/landing?tab=leads">Новые заявки · {@leads}</.link>
+      <.link class="bs-link block" navigate="/leads?status=new">Новые заявки · {@leads}</.link>
     </section>
     """
   end

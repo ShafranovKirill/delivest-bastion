@@ -40,7 +40,7 @@ defmodule Bastion.InventoryTest do
 
     rows = Inventory.leads()
     assert Repo.aggregate(Landing.Lead, :count) == 205
-    assert length(Landing.list_leads()) == 200
+    assert Repo.aggregate(Landing.Leads.query(%{}, "", "asc"), :count) == 205
     assert Landing.get_lead(to_string(List.last(rows).id)) == List.last(rows)
   end
 end

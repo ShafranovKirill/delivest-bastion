@@ -2,25 +2,12 @@ defmodule BastionWeb.LandingLive do
   use BastionWeb, :live_view
 
   alias Bastion.Landing
-  alias Bastion.Landing.{LeadNotification, Settings, Yandex}
-
-  import BastionWeb.Shared.InfrastructureComponents,
-    only: [infrastructure_dialog: 1, infrastructure_feedback: 1]
+  alias Bastion.Landing.{Settings, Yandex}
 
   import BastionWeb.Shared.Status, only: [status_badge: 1]
 
-  @tabs [{"overview", "Обзор"}, {"leads", "Заявки"}, {"settings", "Настройки"}]
+  @tabs [{"overview", "Обзор"}, {"settings", "Настройки"}]
   @periods [{"today", "Сегодня"}, {"7", "7 дней"}, {"30", "30 дней"}]
-  @statuses ~w(new contacted qualified closed)
-  @attribution [
-    {"utm_source", "Источник"},
-    {"utm_medium", "Канал"},
-    {"utm_campaign", "Кампания"},
-    {"utm_content", "Содержание"},
-    {"utm_term", "Ключевое слово"},
-    {"yclid", "Yandex Click ID"},
-    {"referrer", "Реферер"}
-  ]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -31,21 +18,23 @@ defmodule BastionWeb.LandingLive do
        page_title: "Лендинг",
        tabs: @tabs,
        periods: @periods,
-       attribution_fields: @attribution,
-       statuses: Enum.map(@statuses, &{status_label(&1), &1}),
        refreshing: false,
        form: nil
      )}
   end
 
   @impl true
+  def handle_params(%{"tab" => "leads"} = params, _, socket) do
+    {:noreply, push_navigate(socket, to: BastionWeb.LeadLive.legacy(params), replace: true)}
+  end
+
   def handle_params(params, _uri, socket) do
-    tab = if params["tab"] in ~w(leads settings), do: params["tab"], else: "overview"
+    tab = if params["tab"] in ~w(settings), do: params["tab"], else: "overview"
     period = if params["period"] in ~w(today 7 30), do: params["period"], else: "7"
 
     {:noreply,
      socket
-     |> assign(tab: tab, period: period, lead_id: params["lead"], lead_feedback: nil)
+     |> assign(tab: tab, period: period)
      |> load()}
   end
 
@@ -69,27 +58,6 @@ defmodule BastionWeb.LandingLive do
     end
   end
 
-  def handle_event("close_lead", _, socket) do
-    {:noreply,
-     push_patch(socket, to: landing_path("leads", socket.assigns.period), replace: true)}
-  end
-
-  def handle_event("status", %{"status" => status}, socket) do
-    result =
-      case socket.assigns.lead do
-        %{id: id} -> Landing.update_lead_status(id, status)
-        nil -> {:error, :not_found}
-      end
-
-    {kind, message} =
-      case result do
-        {:ok, _} -> {:info, "Статус заявки обновлён"}
-        _ -> {:error, "Не удалось изменить статус"}
-      end
-
-    {:noreply, socket |> assign(lead_feedback: {kind, message}) |> load()}
-  end
-
   def handle_event("refresh", _, %{assigns: %{refreshing: true}} = socket),
     do: {:noreply, socket}
 
@@ -102,7 +70,7 @@ defmodule BastionWeb.LandingLive do
 
   @impl true
   def handle_info(:refresh_landing, socket),
-    do: {:noreply, if(socket.assigns.tab in ~w(overview leads), do: load(socket), else: socket)}
+    do: {:noreply, if(socket.assigns.tab in ~w(overview), do: load(socket), else: socket)}
 
   @impl true
   def handle_async(:yandex_refresh, result, socket) do
@@ -133,17 +101,6 @@ defmodule BastionWeb.LandingLive do
     end
   end
 
-  defp load(%{assigns: %{tab: "leads", lead_id: lead_id, period: period}} = socket) do
-    lead = Landing.get_lead(lead_id)
-
-    assign(socket,
-      leads: Landing.list_leads(period),
-      lead: lead,
-      source: lead && Landing.Source.read(lead),
-      deliveries: if(lead, do: LeadNotification.deliveries(lead.id), else: [])
-    )
-  end
-
   defp load(%{assigns: %{period: period}} = socket) do
     settings = Landing.settings()
 
@@ -162,13 +119,6 @@ defmodule BastionWeb.LandingLive do
       attributed_leads: attributed_leads
     )
   end
-
-  defp delivery_label("pending"), do: "Ожидает отправки"
-  defp delivery_label("sending"), do: "Отправляется"
-  defp delivery_label("delivered"), do: "Доставлено"
-  defp delivery_label("failed"), do: "Не отправлено"
-  defp delivery_label("unknown"), do: "Требуется сверка с чатом"
-  defp delivery_label("cancelled"), do: "Отправка отменена"
 
   defp settings_changeset(socket, params) do
     Settings.changeset(
@@ -193,10 +143,9 @@ defmodule BastionWeb.LandingLive do
     assign(socket, form: form, campaigns: campaigns, chats: chats)
   end
 
-  defp landing_path(tab, period, lead_id \\ nil) do
+  defp landing_path(tab, period) do
     params = if tab == "overview", do: %{}, else: %{tab: tab}
     params = if period == "7", do: params, else: Map.put(params, :period, period)
-    params = if lead_id, do: Map.put(params, :lead, lead_id), else: params
     ~p"/landing?#{params}"
   end
 
@@ -222,20 +171,6 @@ defmodule BastionWeb.LandingLive do
 
   defp strings(value) when is_list(value), do: value
   defp strings(_), do: []
-
-  defp status_label("new"), do: "Новая"
-  defp status_label("contacted"), do: "Связались"
-  defp status_label("qualified"), do: "Подходит"
-  defp status_label("closed"), do: "Закрыта"
-
-  defp intent_label("pricing"), do: "Расчёт подключения"
-  defp intent_label("demo"), do: "Демонстрация"
-  defp intent_label(_), do: "Обращение"
-
-  defp status_tone("new"), do: :info
-  defp status_tone("contacted"), do: :warning
-  defp status_tone("qualified"), do: :success
-  defp status_tone(_), do: :muted
 
   defp local_time(time),
     do: Calendar.strftime(DateTime.add(time, 3 * 3600), "%d.%m.%Y %H:%M") <> " МСК"
@@ -333,123 +268,6 @@ defmodule BastionWeb.LandingLive do
               Для расчёта цены заявки используйте utm_source=yandex, utm_medium=cpc и utm_campaign=ID кампании.
             </p>
           </section>
-        </section>
-
-        <section :if={@tab == "leads"} id="landing-leads" class="bs-infra-page">
-          <.period_links tab={@tab} period={@period} periods={@periods} />
-
-          <div class="bs-infra-card">
-            <p :if={@leads == []} class="bs-infra-section bs-infra-muted" role="status">
-              За выбранный период заявок нет.
-            </p>
-            <table
-              :if={@leads != []}
-              class="bs-infra-table bs-record-table"
-              data-slot="table"
-              aria-label="Заявки лендинга"
-            >
-              <thead>
-                <tr>
-                  <th scope="col">Заявитель</th>
-                  <th scope="col">Статус</th>
-                  <th scope="col">Дата</th>
-                  <th scope="col">Запрос</th>
-                  <th scope="col">Источник</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :for={lead <- @leads} id={"landing-lead-#{lead.id}"}>
-                  <td>
-                    <.link
-                      id={"lead-open-#{lead.id}"}
-                      patch={landing_path(@tab, @period, lead.id)}
-                      class="bs-link font-medium hover:underline"
-                    >
-                      {lead.name || "Без имени"}
-                    </.link>
-                  </td>
-                  <td class="bs-record-status">
-                    <.status_badge label={status_label(lead.status)} tone={status_tone(lead.status)} />
-                  </td>
-                  <td data-label="Дата">{local_time(lead.inserted_at)}</td>
-                  <td data-label="Запрос">{intent_label(lead.intent)}</td>
-                  <td data-label="Источник">{Landing.Source.label(lead)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <.infrastructure_dialog
-            :if={@lead_id}
-            id={"landing-lead-sheet-#{@lead_id}"}
-            title={if @lead, do: @lead.name || "Заявка", else: "Заявка недоступна"}
-            return_focus={if @lead, do: "lead-open-#{@lead.id}", else: "landing-tab-leads"}
-            variant="sheet"
-            close_event="close_lead"
-          >
-            <div :if={@lead} class="bs-sheet-section">
-              <dl class="bs-infra-facts">
-                <div>
-                  <dt>Контакт</dt><dd class="break-all">{@lead.contact}</dd>
-                </div>
-                <div>
-                  <dt>Дата</dt><dd>{local_time(@lead.inserted_at)}</dd>
-                </div>
-                <div class="col-span-full">
-                  <dt>Запрос</dt><dd class="break-words">{intent_label(@lead.intent)}</dd>
-                  <dd :if={@lead.intent && @lead.intent not in ~w(pricing demo)} class="break-words">
-                    {@lead.intent}
-                  </dd>
-                </div>
-                <div :if={@lead.telegram_recipients_captured} class="col-span-full">
-                  <dt>Уведомления Telegram</dt>
-                  <dd :if={@deliveries == []}>Получатели не настроены</dd>
-                  <dd :for={delivery <- @deliveries} id={"lead-delivery-#{delivery.id}"}>
-                    Чат {delivery.chat_id} · {delivery_label(delivery.state)}
-                    <span :if={delivery.telegram_message_id}>
-                      (сообщение №{delivery.telegram_message_id})
-                    </span>
-                  </dd>
-                </div>
-              </dl>
-              <.form
-                id={"lead-status-#{@lead.id}"}
-                for={%{}}
-                phx-submit="status"
-                class="bs-infra-form"
-              >
-                <.input
-                  id={"lead-status-choice-#{@lead.id}"}
-                  type="select"
-                  name="status"
-                  label="Статус"
-                  options={@statuses}
-                  value={@lead.status}
-                />
-                <.button variant="primary" type="submit" phx-disable-with="Сохранение…">Сохранить статус</.button>
-              </.form>
-              <.infrastructure_feedback feedback={@lead_feedback} />
-              <h3 class="font-semibold text-sm">Атрибуция</h3>
-              <p
-                :if={@source["reason"] == "franchise"}
-                class="bs-infra-muted text-sm"
-              >
-                Источник: {Landing.Source.label(@lead)}
-              </p>
-              <p :if={@source["first_label"]}>Первый известный источник · {@source["first_label"]}</p>
-              <p :if={@source["reason"] != "franchise"}>Источник заявки · {@source["label"]}</p>
-              <p :if={@source["mismatch"]}>Метки расходятся с сохранённой ссылкой</p>
-              <dl class="bs-infra-facts">
-                <div
-                  :for={{key, label} <- @attribution_fields}
-                  :if={@lead.attribution[key] not in [nil, ""]}
-                >
-                  <dt>{label}</dt><dd class="break-all">{@lead.attribution[key]}</dd>
-                </div>
-              </dl>
-            </div>
-            <p :if={!@lead} class="bs-infra-muted text-sm">Заявка не найдена за выбранный период.</p>
-          </.infrastructure_dialog>
         </section>
 
         <section :if={@tab == "settings"} id="landing-settings" class="max-w-3xl">

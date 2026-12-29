@@ -15,7 +15,7 @@ defmodule BastionWeb.LinksTest do
   defp lead(id), do: %{"request_id" => id, "contact" => "123456", "session_id" => "s1"}
 
   test "protected editor, preview, list, rename, copy, versions and archive", %{conn: conn} do
-    for path <- ~w(/landing/links /landing/links/new /landing/links/1) do
+    for path <- ~w(/leads /leads/1 /landing/links /landing/links/new /landing/links/1) do
       assert {:error, {:redirect, %{to: "/login"}}} = live(conn, path)
     end
 
@@ -35,6 +35,22 @@ defmodule BastionWeb.LinksTest do
     assert html =~ link.code
     {:ok, card, _} = live(conn, "/landing/links/#{link.id}")
     {:ok, lead} = Landing.record_lead(Map.put(lead("before"), "dl_ref", link.code))
+    assert has_element?(card, "a[href='/leads?link_id=#{link.id}']")
+    {:ok, _} = Landing.record_lead(lead("unrelated"))
+
+    filters =
+      URI.encode_query(%{
+        link_id: link.id,
+        source: "telegram",
+        campaign: @attrs["utm_campaign"],
+        status: "new",
+        period: "today",
+        intent: "other"
+      })
+
+    {:ok, registry, _} = live(conn, "/leads?" <> filters)
+    assert has_element?(registry, "#lead-open-#{lead.id}")
+    refute has_element?(registry, "#leads tbody tr:nth-child(2)")
     render_submit(form(card, "#rename-link", name: "Новое"))
     assert Repo.get!(Lead, lead.id).snapshot["link_name"] == "Промо"
     assert render_click(element(card, "[phx-click=archive]")) =~ "Архив"

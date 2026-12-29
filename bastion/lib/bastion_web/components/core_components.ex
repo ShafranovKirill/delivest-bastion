@@ -509,6 +509,8 @@ defmodule BastionWeb.CoreComponents do
   attr :base, :string, required: true
   attr :result, :map, required: true
   attr :empty, :string, required: true
+  attr :private_search, :string, default: nil
+  attr :pagination_base, :string, default: nil
   attr :chronological, :boolean, default: false
   attr :loading, :boolean, default: false
   attr :error, :string, default: nil
@@ -522,6 +524,7 @@ defmodule BastionWeb.CoreComponents do
     <.form
       for={%{}}
       id={"#{@id}-filters"}
+      action={if @private_search, do: @base}
       class="bs-table-tools"
       phx-change="filter"
       phx-submit="filter"
@@ -529,10 +532,10 @@ defmodule BastionWeb.CoreComponents do
       <.input
         type="search"
         id={"#{@id}-q"}
-        name="q"
-        value={@result.q}
-        aria-label="Поиск по названию"
-        placeholder="Поиск по названию"
+        name={if @private_search, do: "contact_search", else: "q"}
+        value={@private_search || @result.q}
+        aria-label={if @private_search, do: "Имя или контакт", else: "Поиск по названию"}
+        placeholder={if @private_search, do: "Имя или контакт", else: "Поиск по названию"}
         phx-debounce="250"
       />
       {render_slot(@filters)}
@@ -561,7 +564,12 @@ defmodule BastionWeb.CoreComponents do
     <p :if={!@loading && !@error && @result.total == 0} class="bs-infra-empty" role="status">
       {if @result.q == "", do: @empty, else: "Ничего не найдено"}
     </p>
-    <.pagination :if={!@loading && !@error} id={@id} base={@base} result={@result} />
+    <.pagination
+      :if={!@loading && !@error}
+      id={@id}
+      base={@pagination_base || @base}
+      result={@result}
+    />
     """
   end
 

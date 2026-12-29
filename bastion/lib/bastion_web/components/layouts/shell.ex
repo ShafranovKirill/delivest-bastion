@@ -33,6 +33,7 @@ defmodule BastionWeb.Shell do
       icon: "clipboard-list"
     },
     %{id: :landing, label: "Лендинг", path: "/landing", icon: "megaphone"},
+    %{id: :leads, label: "Заявки", path: "/leads", icon: "folder-open"},
     %{id: :settings, label: "Настройки", path: "/settings/s3", icon: "settings"}
   ]
 
@@ -55,6 +56,7 @@ defmodule BastionWeb.Shell do
   defp segment_section("domains"), do: "/domains"
   defp segment_section("operations"), do: "/operations"
   defp segment_section("landing"), do: "/landing"
+  defp segment_section("leads"), do: "/leads"
   defp segment_section("settings"), do: "/settings/s3"
   defp segment_section(_), do: "/"
 
@@ -67,6 +69,7 @@ defmodule BastionWeb.Shell do
   slot :compact_actions
 
   slot :back_link do
+    attr :patch, :boolean
     attr :to, :string, required: true
     attr :label, :string, required: true
   end
@@ -197,7 +200,8 @@ defmodule BastionWeb.Shell do
           <.link
             :if={@back}
             id="staff-header-back"
-            navigate={@back.to}
+            navigate={!@back[:patch] && @back.to}
+            patch={@back[:patch] && @back.to}
             class="bs-icon-button"
             aria-label={"Назад — #{@back.label}"}
             title={@back.label}

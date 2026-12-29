@@ -194,7 +194,12 @@ defmodule BastionWeb.LinkLive do
                   data-label={%{visits: "Визиты", leads: "Заявки", conversion: "Конверсия"}[key]}
                   class="text-right tabular-nums"
                 >
-                  {if @settings.tracking_enabled or key == :leads, do: @stats[item.id][key], else: "—"}
+                  <.link :if={key == :leads} class="bs-link" navigate={"/leads?link_id=#{item.id}"}>{@stats[
+                    item.id
+                  ][key]}</.link>
+                  <span :if={key != :leads}>{if @settings.tracking_enabled,
+                    do: @stats[item.id][key],
+                    else: "—"}</span>
                 </td>
                 <td>
                   <.actions item={item} base={@base} settings={@settings} />
@@ -294,7 +299,10 @@ defmodule BastionWeb.LinkLive do
               ]
             }>
               <dt>{title}</dt><dd>
-                {if @settings.tracking_enabled or key == :leads, do: @stats[key], else: "—"}
+                <.link :if={key == :leads} class="bs-link" navigate={"/leads?link_id=#{@link.id}"}>{@stats[
+                  key
+                ]}</.link>
+                <span :if={key != :leads}>{if @settings.tracking_enabled, do: @stats[key], else: "—"}</span>
               </dd>
             </div>
           </dl>

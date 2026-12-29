@@ -125,14 +125,6 @@ defmodule Bastion.Landing do
 
   def get_lead(_), do: nil
 
-  def list_leads(period \\ "7") do
-    since = period_start(period)
-
-    Repo.all(
-      from l in Lead, where: l.inserted_at >= ^since, order_by: [desc: l.inserted_at], limit: 200
-    )
-  end
-
   def summary(period \\ "7") do
     since = period_start(period)
 
@@ -236,15 +228,6 @@ defmodule Bastion.Landing do
       |> Date.add(-days)
       |> DateTime.new!(~T[00:00:00], "Etc/UTC")
       |> DateTime.add(-3 * 3600)
-
-  def update_lead_status(id, status) when status in ~w(new contacted qualified closed) do
-    case Repo.get(Lead, id) do
-      nil -> {:error, :not_found}
-      lead -> lead |> Lead.changeset(%{"status" => status}) |> Repo.update()
-    end
-  end
-
-  def update_lead_status(_, _), do: {:error, :invalid_status}
 
   defp validate(attrs, required, optional, attribution) do
     allowed = Map.keys(required) ++ Map.keys(optional) ++ attribution ++ ["website"]

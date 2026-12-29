@@ -33,6 +33,7 @@ defmodule BastionWeb.Layouts do
   slot :compact_actions
 
   slot :back_link do
+    attr :patch, :boolean
     attr :to, :string, required: true
     attr :label, :string, required: true
   end
@@ -62,7 +63,7 @@ defmodule BastionWeb.Layouts do
       <:compact_actions :if={@compact_actions != []}>
         {render_slot(@compact_actions)}
       </:compact_actions>
-      <:back_link :for={back <- @back_link} to={back.to} label={back.label} />
+      <:back_link :for={back <- @back_link} patch={back[:patch]} to={back.to} label={back.label} />
       <:title_content :if={@title_content != []}>{render_slot(@title_content)}</:title_content>
       <:action :if={@action != []}>{render_slot(@action)}</:action>
       <:navigation :let={location} :if={@navigation != []}>

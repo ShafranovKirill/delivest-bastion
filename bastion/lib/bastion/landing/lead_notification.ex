@@ -77,14 +77,30 @@ defmodule Bastion.Landing.LeadNotification do
           " · "
         )
 
-      params = URI.encode_query(%{tab: "leads", lead: delivery.lead_id})
-      url = BastionWeb.Endpoint.url() <> "/landing?" <> params
+      url = BastionWeb.Endpoint.url() <> "/leads/#{delivery.lead_id}"
 
       {:send, delivery.chat_id,
        "Новая заявка с лендинга №#{delivery.lead_id} · #{String.replace(info, ~r/[[:cntrl:]]/u, " ")}\n#{url}"}
     else
       :cancelled
     end
+  end
+
+  def retry(lead_id, id) do
+    Repo.transaction(fn ->
+      allowed = recipient_ids()
+
+      query =
+        from d in LeadDelivery,
+          where:
+            d.id == ^id and d.lead_id == ^lead_id and d.state == "failed" and
+              d.chat_id in ^allowed
+
+      case Repo.update_all(query, set: [state: "pending"]) do
+        {1, _} -> Oban.insert!(new(%{lead_delivery_id: id}))
+        _ -> Repo.rollback(:unavailable)
+      end
+    end)
   end
 
   defp recipient_ids do

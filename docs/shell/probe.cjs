@@ -67,13 +67,18 @@ async function run(browser) {
     await check("bastion",mode)
     assert.deepEqual(results["bastion"+mode],results["delivest"+mode])
   }
-  for(const url of ["/instances?q=n","/nodes","/landing?tab=leads","/settings/s3"]) {
+  for(const url of ["/instances?q=n","/nodes","/landing?tab=leads","/landing","/settings/s3"]) {
     await page.goto(base+url)
     await page.waitForSelector(".phx-connected h1")
     assert.equal(await page.locator("h1").count(),1)
     assert.equal(await page.locator("[data-slot=breadcrumb]").count(),0)
-    if(url.includes("landing")) {
-      for(const title of ["Заявки","Лендинг"]) {
+    if(url.includes("tab=leads")) {
+      await page.waitForURL(base+"/leads")
+      assert.equal(await page.innerText("h1"),"Заявки")
+      assert.equal(await page.locator(".bs-page-tabs:visible").count(),0)
+    }
+    if(url==="/landing") {
+      for(const title of ["Обзор","Лендинг"]) {
         assert.equal(await page.innerText("h1"),title)
         assert.equal(await page.locator(".bs-page-tabs:visible").count(),1)
         await page.click("#header-sidebar-toggle")
