@@ -1,6 +1,7 @@
 defmodule BastionWeb.DomainLive.Index do
   use BastionWeb, :live_view
   alias Bastion.Domains
+  alias BastionWeb.Shared.Page
   alias Bastion.Domains.Domain
   import BastionWeb.Shared.InfrastructureComponents
   import BastionWeb.Shared.Status, only: [domain_dns_label: 1]
@@ -13,11 +14,22 @@ defmodule BastionWeb.DomainLive.Index do
        page_title: "Домены",
        show_create?: false,
        form: new_domain_form()
-     )
-     |> load()}
+     )}
   end
 
   @impl true
+  def handle_params(params, _, socket),
+    do: {:noreply, socket |> assign(page: Page.params(params)) |> load()}
+
+  @impl true
+  def handle_event(event, params, socket) when event in ["filter", "resize"],
+    do:
+      {:noreply,
+       push_patch(socket,
+         to: Page.change("/domains", socket.assigns.page, event, params),
+         replace: true
+       )}
+
   def handle_event("open_create", _, socket) do
     {:noreply, assign(socket, show_create?: true, form: new_domain_form())}
   end
@@ -72,11 +84,9 @@ defmodule BastionWeb.DomainLive.Index do
   defp zone_for(_attrs), do: nil
 
   defp load(socket) do
-    domains = Domains.list_domains()
-
-    socket
-    |> assign(:domain_count, length(domains))
-    |> stream(:domains, domains, reset: true, dom_id: &"domain-#{&1.id}")
+    assign(socket,
+      result: Page.select(Domains.list_domains(), socket.assigns.page, &{&1.hostname, &1.id})
+    )
   end
 
   @impl true
@@ -89,7 +99,7 @@ defmodule BastionWeb.DomainLive.Index do
       current_path="/domains"
     >
       <div class="bs-infra-toolbar">
-        <p class="bs-infra-muted text-sm">Всего: {@domain_count}</p>
+        <p class="bs-infra-muted text-sm">Всего: {@result.total}</p>
         <.button
           id="open-domain-create"
           type="button"
@@ -166,16 +176,19 @@ defmodule BastionWeb.DomainLive.Index do
         </.form>
       </.infrastructure_dialog>
       <div id="domains" class="bs-infra-card">
-        <table class="bs-infra-table" data-slot="table">
-          <thead>
-            <tr>
-              <th scope="col">Адрес</th><th scope="col">DNS</th><th scope="col">Состояние</th><th scope="col">
-                Франшиза
-              </th>
-            </tr>
-          </thead>
-          <tbody id="domain-rows" phx-update="stream">
-            <tr :for={{dom_id, domain} <- @streams.domains} id={dom_id}>
+        <.data_table
+          id="domain-list"
+          base="/domains"
+          result={@result}
+          empty="Адресов пока нет."
+        >
+          <:heading>
+            <th scope="col">Адрес</th><th scope="col">DNS</th><th scope="col">Состояние</th><th scope="col">
+              Франшиза
+            </th>
+          </:heading>
+          <:row :let={items}>
+            <tr :for={domain <- items} id={"domain-#{domain.id}"}>
               <td>
                 <.link navigate={~p"/domains/#{domain.id}"} class="bs-link font-medium">{domain.hostname}</.link>
               </td>
@@ -196,9 +209,8 @@ defmodule BastionWeb.DomainLive.Index do
                 —
               </td>
             </tr>
-          </tbody>
-        </table>
-        <p :if={@domain_count == 0} class="bs-infra-empty">Адресов пока нет.</p>
+          </:row>
+        </.data_table>
       </div>
     </Layouts.app>
     """

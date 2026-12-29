@@ -1,5 +1,6 @@
 defmodule Bastion.ManagedMoveTest do
-  use Bastion.DataCase, async: false
+  use BastionWeb.ConnCase, async: false
+  import Phoenix.LiveViewTest
 
   alias Bastion.{ManagedMove, Nodes, Repo}
   alias Bastion.Domains.{Binding, Domain}
@@ -20,7 +21,9 @@ defmodule Bastion.ManagedMoveTest do
     end)
   end
 
-  test "planned move reserves a new revision and adopts only a fresh restored target" do
+  test "planned move reserves a new revision and adopts only a fresh restored target", %{
+    conn: conn
+  } do
     source = ready_node("source", "192.0.2.10")
     target = ready_node("target", "192.0.2.20")
     id = Ecto.UUID.generate()
@@ -74,6 +77,16 @@ defmodule Bastion.ManagedMoveTest do
     })
 
     assert {:ok, move} = ManagedMove.reserve(id, target.id, 18081, "planned", "", "admin")
+
+    {:ok, view, _} = live(init_test_session(conn, %{"admin" => "admin"}), "/instances/#{id}/move")
+
+    assert has_element?(
+             view,
+             "#move-confirm[data-action-confirm][phx-value-operation='#{move.id}']"
+           )
+
+    assert has_element?(view, "#infrastructure-action-confirmation")
+    GenServer.stop(view.pid)
 
     assert {:error, :local_operation} =
              Nodes.update_operation(source.id, move.id, "command_result", %{

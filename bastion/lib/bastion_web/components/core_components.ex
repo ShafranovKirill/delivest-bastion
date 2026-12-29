@@ -509,6 +509,7 @@ defmodule BastionWeb.CoreComponents do
   attr :base, :string, required: true
   attr :result, :map, required: true
   attr :empty, :string, required: true
+  attr :chronological, :boolean, default: false
   attr :loading, :boolean, default: false
   attr :error, :string, default: nil
   slot :heading, required: true
@@ -540,7 +541,11 @@ defmodule BastionWeb.CoreComponents do
         name="sort"
         value={@result.sort}
         aria-label="Сортировка"
-        options={[{"По названию А–Я", "asc"}, {"По названию Я–А", "desc"}]}
+        options={
+          if @chronological,
+            do: [{"Сначала новые", "asc"}, {"Сначала старые", "desc"}],
+            else: [{"По названию А–Я", "asc"}, {"По названию Я–А", "desc"}]
+        }
       />
       <.button patch={@base}>Сбросить</.button>
       {render_slot(@actions)}
@@ -556,7 +561,13 @@ defmodule BastionWeb.CoreComponents do
     <p :if={!@loading && !@error && @result.total == 0} class="bs-infra-empty" role="status">
       {if @result.q == "", do: @empty, else: "Ничего не найдено"}
     </p>
-    <div :if={!@loading && !@error && @result.total > 20} class="bs-table-tools" data-pagination>
+    <.pagination :if={!@loading && !@error} id={@id} base={@base} result={@result} />
+    """
+  end
+
+  def pagination(assigns) do
+    ~H"""
+    <div :if={@result.total > 20} class="bs-table-tools" data-pagination>
       <span>Всего {@result.total}</span>
       <.form for={%{}} phx-change="resize" id={"#{@id}-size"}>
         <.input

@@ -86,7 +86,9 @@ defmodule BastionWeb.BackupStorageLive do
       page_title={@page_title}
       current_path={~p"/settings/s3"}
       section_path={~p"/settings/s3"}
+      group_title="Настройки"
     >
+      <:navigation><BastionWeb.MonitoringLive.tabs path="/settings/s3" /></:navigation>
       <div class="mx-auto max-w-3xl space-y-5">
         <.section id="backup-storage-heading" title="Хранилище бэкапов Node">
           <.form

@@ -323,9 +323,18 @@ export function installShell() {
   document.addEventListener("click", event => {
     const link = event.target.closest("a[data-phx-link='redirect']")
     if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-    restore = link.id === "staff-header-back" && origin?.url === link.href ? origin.y : null
-    if (/^\/(instances|nodes|domains|operations)$/.test(location.pathname)) {
-      origin = {url: location.href, y: window.scrollY}
+    if (link.id === "staff-header-back" && origin && (location.pathname === origin.card || location.pathname.startsWith(origin.card + "/"))) {
+      link.href = origin.url
+      restore = origin.y
+    } else {
+      restore = null
+    }
+    if (/^\/(instances|nodes|domains|operations|monitoring\/incidents|monitoring\/checks)$/.test(location.pathname)) {
+      const destination = new URL(link.href)
+      const list = location.pathname
+      if (destination.origin === location.origin && (destination.pathname.startsWith(list + "/") || (list === "/monitoring/checks" && /^\/(nodes|instances)\//.test(destination.pathname)))) {
+        origin = {url: location.href, y: window.scrollY, card: destination.pathname.split("/").slice(0, list === "/monitoring/incidents" ? 4 : 3).join("/")}
+      }
     }
   }, true)
   window.addEventListener("phx:page-loading-stop", event => {

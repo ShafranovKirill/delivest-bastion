@@ -55,6 +55,7 @@ defmodule BastionWeb.OverviewLive do
       |> Enum.reject(&(is_nil(&1.ended_at) and MapSet.member?(grouped, &1.instance_id)))
 
     assign(socket,
+      measurement_time: DateTime.utc_now(),
       nodes: nodes,
       resources: resources,
       fleet_incidents: fleet_incidents,
@@ -83,8 +84,9 @@ defmodule BastionWeb.OverviewLive do
       >
         Оповещения не работают · {problem}
       </p>
-      <.franchise_list rows={@franchise_rows} />
-      <.server_list nodes={@nodes} resources={@resources} />
+      <BastionWeb.Measurement.summary now={@measurement_time} />
+      <.franchise_list rows={Enum.take(@franchise_rows, 5)} />
+      <.server_list nodes={Enum.take(@nodes, 5)} resources={@resources} />
 
       <section
         :if={@recent_errors != [] or @recent_incidents != [] or @fleet_incidents != []}

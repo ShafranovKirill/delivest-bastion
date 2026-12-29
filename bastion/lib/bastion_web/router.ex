@@ -78,12 +78,31 @@ defmodule BastionWeb.Router do
 
     live_session :admin, on_mount: [{BastionWeb.Auth, :require_admin}] do
       live "/", OverviewLive, :index
+      live "/monitoring", MonitoringLive, :monitor
+      live "/monitoring/checks", MonitoringLive, :checks
+      live "/monitoring/incidents", MonitoringLive, :incidents
+      live "/settings/notifications", MonitoringLive, :notifications
+      live "/settings/monitoring", MonitoringLive, :settings
+      live "/operations/:id", OperationsLive, :show
       live "/monitoring/incidents/:id", IncidentLive, :show
       live "/instances", InstanceLive.Index, :index
       live "/instances/:id", InstanceLive.Show, :show
       live "/instances/:id/move", InstanceLive.Move, :show
+      live "/instances/:id/client", InstanceLive.Show, :client
+      live "/instances/:id/state", InstanceLive.Show, :state
+      live "/instances/:id/errors", InstanceLive.Show, :errors
+      live "/instances/:id/updates", InstanceLive.Show, :updates
+      live "/instances/:id/logs", InstanceLive.Show, :logs
+      live "/instances/:id/backups", InstanceLive.Show, :backups
+      live "/instances/:id/history", InstanceLive.Show, :history
+      live "/instances/:id/settings", InstanceLive.Show, :settings
+      live "/instances/:id/placement", InstanceLive.Show, :placement
       live "/nodes", NodeLive.Index, :index
       live "/nodes/:id", NodeLive.Show, :show
+      live "/nodes/:id/placements", NodeLive.Show, :placements
+      live "/nodes/:id/metrics", NodeLive.Show, :metrics
+      live "/nodes/:id/history", NodeLive.Show, :history
+      live "/nodes/:id/settings", NodeLive.Show, :settings
       live "/domains", DomainLive.Index, :index
       live "/domains/:id", DomainLive.Show, :show
       live "/operations", OperationsLive, :index

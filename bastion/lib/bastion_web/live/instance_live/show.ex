@@ -104,7 +104,11 @@ defmodule BastionWeb.InstanceLive.Show do
   @impl true
   def handle_params(params, _uri, socket) do
     tabs = tabs_for(socket.assigns.instance)
-    requested = params["tab"]
+
+    requested =
+      if socket.assigns.live_action == :show,
+        do: params["tab"],
+        else: Atom.to_string(socket.assigns.live_action)
 
     tab =
       cond do
@@ -152,9 +156,20 @@ defmodule BastionWeb.InstanceLive.Show do
   defp tabs_for(_instance), do: @tabs
 
   defp tab_path(id, tab, search) do
-    params = if tab == "client", do: %{}, else: %{tab: tab}
+    params = %{}
     params = if search == "", do: params, else: Map.put(params, :q, search)
-    ~p"/instances/#{id}?#{params}"
+
+    case tab do
+      "client" -> ~p"/instances/#{id}/client?#{params}"
+      "state" -> ~p"/instances/#{id}/state?#{params}"
+      "errors" -> ~p"/instances/#{id}/errors?#{params}"
+      "updates" -> ~p"/instances/#{id}/updates?#{params}"
+      "logs" -> ~p"/instances/#{id}/logs?#{params}"
+      "backups" -> ~p"/instances/#{id}/backups?#{params}"
+      "history" -> ~p"/instances/#{id}/history?#{params}"
+      "settings" -> ~p"/instances/#{id}/settings?#{params}"
+      "placement" -> ~p"/instances/#{id}/placement?#{params}"
+    end
   end
 
   defp list_path(""), do: ~p"/instances"
@@ -905,6 +920,7 @@ defmodule BastionWeb.InstanceLive.Show do
     version = Versions.instance_version(instance, placement, ManagedCatalog.latest())
 
     assign(socket,
+      measurement_time: now,
       instance: instance,
       page_title: instance.name,
       franchise: FranchiseOverview.row(instance, placement, version, now),
@@ -1141,6 +1157,7 @@ defmodule BastionWeb.InstanceLive.Show do
           <% end %>
         </div>
       </.infrastructure_dialog>
+      <BastionWeb.Measurement.card target={@instance} now={@measurement_time} />
       <header id="instance-overview" class="bs-infra-card bs-infra-section space-y-3">
         <div class="bs-infra-toolbar">
           <div class="flex flex-wrap items-center gap-2">

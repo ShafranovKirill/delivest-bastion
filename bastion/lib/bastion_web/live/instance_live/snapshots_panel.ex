@@ -107,6 +107,7 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
               type="button"
               variant="outline"
               phx-click="backup"
+              data-action-confirm="Создать резервную копию базы данных?"
               disabled={!@instance.online || busy?(@commands) || !backups_supported?(@instance)}
             >
               <.icon name="database" class="size-4" /> Сделать бэкап

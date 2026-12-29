@@ -57,6 +57,7 @@ defmodule BastionWeb.NodeLiveTest do
     assert html =~ "В очереди"
 
     render_click(element(journal, "#operation-open-#{operation.id}"))
+    assert_patch(journal, ~p"/operations/#{operation.id}")
     sheet = "#journal-detail-#{operation.id}"
     assert has_element?(journal, sheet, "Результат пока недоступен")
 

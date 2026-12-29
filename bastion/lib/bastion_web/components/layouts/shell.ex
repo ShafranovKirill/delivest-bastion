@@ -24,6 +24,7 @@ defmodule BastionWeb.Shell do
       icon: "server",
       pages: [:servers]
     },
+    %{id: :monitoring, label: "Мониторинг", path: "/monitoring", icon: "monitor"},
     %{id: :domains, label: "Домены", path: "/domains", icon: "globe"},
     %{
       id: :operations,
@@ -49,6 +50,7 @@ defmodule BastionWeb.Shell do
 
   defp segment_section(""), do: "/"
   defp segment_section("instances"), do: "/instances"
+  defp segment_section("monitoring"), do: "/monitoring"
   defp segment_section("nodes"), do: "/nodes"
   defp segment_section("domains"), do: "/domains"
   defp segment_section("operations"), do: "/operations"

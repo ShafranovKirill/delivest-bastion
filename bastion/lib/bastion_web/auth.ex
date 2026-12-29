@@ -19,6 +19,12 @@ defmodule BastionWeb.Auth do
     if get_session(conn, :admin) do
       conn
     else
+      conn =
+        if conn.method == "GET" and
+             Regex.match?(~r"^/monitoring/incidents/[1-9][0-9]{0,18}$", conn.request_path),
+           do: put_session(conn, :incident_path, conn.request_path),
+           else: delete_session(conn, :incident_path)
+
       conn |> redirect(to: ~p"/login") |> halt()
     end
   end

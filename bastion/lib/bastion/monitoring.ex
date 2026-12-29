@@ -264,7 +264,7 @@ defmodule Bastion.Monitoring do
   defp last_response(_, target),
     do: target.last_seen_at && DateTime.to_iso8601(target.last_seen_at)
 
-  defp site(row) do
+  def site(row) do
     ext = row.facts["external"]
     summary = "Витрина — #{service(ext["site"])} · API — #{service(ext["api"])}"
 

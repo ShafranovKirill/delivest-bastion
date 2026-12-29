@@ -1,33 +1,59 @@
 defmodule BastionWeb.IncidentLive do
   use BastionWeb, :live_view
   import Ecto.Query
+  alias BastionWeb.Shared.Page
   alias Bastion.Repo
   alias Bastion.Monitoring.{Incident, Event, Delivery, Outbox}
   @impl true
   def mount(%{"id" => id}, _, socket) do
     with {n, ""} when n > 0 and n < 9_223_372_036_854_775_808 <- Integer.parse(id),
          %Incident{} = incident <- Repo.get(Incident, n) do
-      {:ok, load(socket, incident)}
+      if connected?(socket), do: :timer.send_interval(15000, :refresh)
+      {:ok, assign(socket, incident: incident)}
     else
       _ -> {:ok, redirect(socket, to: ~p"/")}
     end
   end
 
-  defp load(socket, incident) do
-    events =
-      Repo.all(from e in Event, where: e.incident_id == ^incident.id, order_by: [desc: e.version])
+  @impl true
+  def handle_params(params, _, socket) do
+    back =
+      case params["from"] do
+        "/monitoring/incidents?" <> query ->
+          "/monitoring/incidents?" <>
+            URI.encode_query(Map.take(URI.decode_query(query), ~w(state page size sort q)))
 
-    rows =
-      Repo.all(
-        from d in Delivery,
-          join: e in Event,
-          on: d.event_id == e.id,
-          where: e.incident_id == ^incident.id,
-          order_by: d.id
+        _ ->
+          "/monitoring/incidents"
+      end
+
+    base = ~p"/monitoring/incidents/#{socket.assigns.incident.id}?#{%{from: back}}"
+
+    {:noreply,
+     load(
+       assign(socket, back: back, base: base, page: Page.params(params)),
+       socket.assigns.incident
+     )}
+  end
+
+  @impl true
+  def handle_info(:refresh, socket),
+    do: {:noreply, load(socket, Repo.reload!(socket.assigns.incident))}
+
+  defp load(socket, incident) do
+    result =
+      Page.query(
+        from(e in Event, where: e.incident_id == ^incident.id, order_by: [desc: e.version]),
+        socket.assigns.page
       )
+
+    events = result.items
+    ids = Enum.map(events, & &1.id)
+    rows = Repo.all(from d in Delivery, where: d.event_id in ^ids, order_by: d.id)
 
     socket
     |> assign(
+      result: result,
       incident: incident,
       rows: Enum.group_by(rows, & &1.event_id),
       problem: Outbox.problem()
@@ -36,6 +62,13 @@ defmodule BastionWeb.IncidentLive do
   end
 
   @impl true
+  def handle_event("resize", params, socket) do
+    {:noreply,
+     push_patch(socket,
+       to: Page.change(socket.assigns.base, socket.assigns.page, "resize", params)
+     )}
+  end
+
   def handle_event("retry", %{"id" => id}, socket) do
     incident = socket.assigns.incident
 
@@ -56,12 +89,22 @@ defmodule BastionWeb.IncidentLive do
       page_title={"Инцидент №#{@incident.id}"}
       current_path="/monitoring/incidents"
     >
+      <:back_link to={@back} label="Инциденты" />
+      <.link
+        :if={@incident.facts["node"]}
+        navigate={~p"/nodes/#{@incident.facts["node"]}"}
+        class="bs-link"
+      >Карточка ноды</.link>
       <p :if={@problem} role="alert" class="text-error">Оповещения не работают · {@problem}</p>
       <div id="incident-events" phx-update="stream">
         <section :for={{id, e} <- @streams.events} id={id} class="overview-panel">
           <h2>{Bastion.Fleet.time(e.at)} · версия {e.version}</h2>
           <p class="whitespace-pre-line break-words">{e.text}</p>
-          <p :for={{_, site} <- e.facts["sites"] || %{}}>{site["name"]} · {site["state"]}</p>
+          <.link
+            :for={{key, site} <- e.facts["sites"] || %{}}
+            class="bs-link block"
+            navigate={~p"/instances/#{key}/state"}
+          >{site["name"]} · {site["state"]}</.link>
           <div :for={{row, index} <- Enum.with_index(@rows[e.id] || [], 1)} id={"delivery-#{row.id}"}>
             Получатель {index} · {status(row.status)} · первая попытка {Bastion.Fleet.time(
               row.first_attempt_at
@@ -75,11 +118,12 @@ defmodule BastionWeb.IncidentLive do
           </div>
         </section>
       </div>
+      <.pagination id="events" result={@result} base={@base} />
     </Layouts.app>
     """
   end
 
-  defp status(s),
+  def status(s),
     do:
       %{
         "pending" => "В очереди",

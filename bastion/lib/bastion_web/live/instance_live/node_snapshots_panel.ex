@@ -153,6 +153,7 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
           type="button"
           variant="outline"
           phx-click="managed_database_backup"
+          data-action-confirm="Создать резервную копию базы данных?"
           disabled={
             !@node_placement || @node_placement.observed_state != "running" ||
               (@managed_database_current &&

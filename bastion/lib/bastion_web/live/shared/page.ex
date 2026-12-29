@@ -46,8 +46,21 @@ defmodule BastionWeb.Shared.Page do
   def change(base, current, "filter", attrs),
     do: path(base, %{params(attrs) | size: current.size}, 1)
 
+  def query(query, params) do
+    import Ecto.Query
+    total = Bastion.Repo.aggregate(query, :count)
+    pages = max(1, ceil(total / params.size))
+    page = min(params.page, pages)
+
+    items =
+      Bastion.Repo.all(from r in query, limit: ^params.size, offset: ^((page - 1) * params.size))
+
+    Map.merge(params, %{page: page, pages: pages, total: total, items: items})
+  end
+
   def path(base, params, page) do
     base <>
-      "?" <> URI.encode_query(%{q: params.q, size: params.size, sort: params.sort, page: page})
+      if(String.contains?(base, "?"), do: "&", else: "?") <>
+      URI.encode_query(%{q: params.q, size: params.size, sort: params.sort, page: page})
   end
 end

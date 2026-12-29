@@ -111,6 +111,8 @@ defmodule Bastion.Nodes do
 
   def list_operations(limit \\ 100), do: limit |> recent_operations() |> Repo.all()
 
+  def for_node(id), do: Repo.all(from o in recent_operations(20), where: o.node_id == ^id)
+
   def list_operation_summaries do
     Repo.all(
       from o in recent_operations(100),
