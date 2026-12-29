@@ -105,7 +105,13 @@ defmodule BastionWeb.LinksTest do
     end
 
     assert %{visits: 1, leads: 2, conversion: "100.0%", views: 2} = Link.stats([link.id])[link.id]
-    assert Landing.summary().sources == [{"telegram", 2}]
+    assert %{visits: 1, leads: 2} = Link.stats([link.id], "today")[link.id]
+
+    {:ok, card, _} =
+      live(init_test_session(conn, %{"admin" => "admin"}), "/landing/links/#{link.id}?period=30")
+
+    assert has_element?(card, "a[href='/leads?link_id=#{link.id}&period=30']", "2")
+    assert [%{source: "telegram", views: 2}] = Landing.Reports.sources("7")
   end
 
   test "unknown code, partial UTM, ad, external referrer, self and legacy" do

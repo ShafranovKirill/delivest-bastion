@@ -72,10 +72,10 @@ defmodule BastionWeb.LeadLive do
           do: {key, p[key]}
 
     fields =
-      for key <- ~w(source campaign link_id),
+      for key <- ~w(source campaign link_id visit),
           is_binary(p[key]),
           p[key] != "",
-          key != "link_id" or valid_id?(p[key]),
+          key not in ["link_id", "visit"] or valid_id?(p[key]),
           into: %{},
           do: {key, p[key]}
 
@@ -248,7 +248,8 @@ defmodule BastionWeb.LeadLive do
                 {key, title} <- [
                   {"source", "Источник"},
                   {"campaign", "Кампания"},
-                  {"link_id", "Номер ссылки"}
+                  {"link_id", "Номер ссылки"},
+                  {"visit", "Номер визита"}
                 ]
               }
               name={key}

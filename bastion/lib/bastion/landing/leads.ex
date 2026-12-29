@@ -49,6 +49,19 @@ defmodule Bastion.Landing.Leads do
   end
 
   defp filter({"period", p}, q), do: where(q, [l], l.inserted_at >= ^Landing.period_start(p))
+
+  defp filter({"visit", id}, q),
+    do:
+      where(
+        q,
+        [l],
+        l.session_id in subquery(
+          from e in Bastion.Landing.Event,
+            where: e.id == ^id and e.event == "page_view",
+            select: e.session_id
+        )
+      )
+
   defp filter({"status", s}, q), do: where(q, [l], l.status == ^s)
   defp filter({"link_id", id}, q), do: where(q, [l], l.link_id == ^id)
 

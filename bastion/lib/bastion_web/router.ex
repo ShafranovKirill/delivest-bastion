@@ -109,6 +109,10 @@ defmodule BastionWeb.Router do
       live "/leads", LeadLive, :index
       live "/leads/:id", LeadLive, :show
       live "/landing", LandingLive, :index
+      live "/landing/visits", LandingLive, :visits
+      live "/landing/sources", LandingLive, :sources
+      live "/landing/advertising", LandingLive, :advertising
+      live "/landing/settings", LandingLive, :settings
       live "/landing/links", LinkLive, :index
       live "/landing/links/new", LinkLive, :new
       live "/landing/links/:id", LinkLive, :show

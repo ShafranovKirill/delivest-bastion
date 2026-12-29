@@ -13,6 +13,8 @@ defmodule Bastion.Landing.Settings do
     field :goal_contact_vk, :string, default: "contact_vk"
     field :goal_contact_phone, :string, default: "contact_phone"
     field :yandex_token, :string, redact: true
+    field :direct_currency, :string
+    field :sync_paid_leads, :integer
     field :direct_login, :string
     field :direct_campaign_ids, {:array, :integer}, default: []
     field :telegram_chat_ids, {:array, :string}, default: []
@@ -30,7 +32,7 @@ defmodule Bastion.Landing.Settings do
     s
     |> cast(
       attrs,
-      ~w(canonical_url tracking_enabled metrika_enabled metrika_counter_id goal_lead_open goal_lead_success goal_contact_telegram goal_contact_vk goal_contact_phone yandex_token direct_login direct_campaign_ids telegram_chat_ids metrika_visits direct_spend_micros direct_clicks sync_from sync_to sync_at sync_error)a
+      ~w(canonical_url tracking_enabled metrika_enabled metrika_counter_id goal_lead_open goal_lead_success goal_contact_telegram goal_contact_vk goal_contact_phone yandex_token direct_login direct_currency sync_paid_leads direct_campaign_ids telegram_chat_ids metrika_visits direct_spend_micros direct_clicks sync_from sync_to sync_at sync_error)a
     )
     |> validate_required([
       :canonical_url,
@@ -50,6 +52,9 @@ defmodule Bastion.Landing.Settings do
     end)
     |> validate_format(:metrika_counter_id, ~r/^\d+$/)
     |> validate_length(:yandex_token, max: 2000)
+    |> validate_format(:direct_currency, ~r/^[A-Z]{3}$/,
+      message: "Введите три заглавные латинские буквы"
+    )
     |> validate_length(:direct_login, max: 100)
     |> validate_change(:direct_campaign_ids, fn _, ids ->
       if length(ids) <= 100 and Enum.all?(ids, &(&1 > 0)),

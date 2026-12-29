@@ -103,8 +103,14 @@ defmodule Bastion.Landing.Link do
       order_by: [{^direction, l.name}, desc: l.id]
   end
 
-  def stats(ids) do
-    views = from e in Event, where: e.link_id in ^ids and e.event == "page_view"
+  defp during(query, nil), do: query
+  defp during(query, since), do: where(query, [r], r.inserted_at >= ^since)
+
+  def stats(ids, period \\ nil) do
+    since = if period, do: Bastion.Landing.period_start(period)
+    events = during(Event, since)
+    requests = during(Lead, since)
+    views = from e in events, where: e.link_id in ^ids and e.event == "page_view"
 
     traffic =
       Repo.all(
@@ -116,7 +122,7 @@ defmodule Bastion.Landing.Link do
 
     opens =
       Repo.all(
-        from e in Event,
+        from e in events,
           where: e.link_id in ^ids and e.event == "lead_open",
           group_by: e.link_id,
           select: {e.link_id, count()}
@@ -125,7 +131,7 @@ defmodule Bastion.Landing.Link do
 
     leads =
       Repo.all(
-        from l in Lead,
+        from l in requests,
           where: l.link_id in ^ids,
           group_by: l.link_id,
           select: {l.link_id, count()}
@@ -135,7 +141,7 @@ defmodule Bastion.Landing.Link do
     converted =
       Repo.all(
         from e in views,
-          join: l in Lead,
+          join: l in ^requests,
           on: l.session_id == e.session_id and l.link_id == e.link_id,
           group_by: e.link_id,
           select: {e.link_id, count(e.session_id, :distinct)}
@@ -151,8 +157,7 @@ defmodule Bastion.Landing.Link do
          visits: s,
          opens: opens[id] || 0,
          leads: leads[id] || 0,
-         conversion:
-           if(s > 0, do: "#{Float.round(100 * (converted[id] || 0) / s, 1)}%", else: "—")
+         conversion: Bastion.Landing.Reports.conversion(converted[id] || 0, s)
        }}
     end
   end

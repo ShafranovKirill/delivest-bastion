@@ -15,12 +15,18 @@ defmodule BastionWeb.LinkLive do
   @impl true
   def handle_params(params, _, socket) do
     page = Page.params(params)
+    period = if params["period"] in ~w(today 7 30), do: params["period"]
+    base = with_period(@base, period)
+    path = if socket.assigns.live_action == :show, do: "#{@base}/#{params["id"]}", else: @base
 
     socket =
       assign(socket,
         base: @base,
+        period: period,
+        list: base,
+        period_path: fn p -> Page.path(with_period(path, p), page, page.page) end,
         settings: Landing.settings(),
-        back: Page.path(@base, page, page.page)
+        back: Page.path(base, page, page.page)
       )
 
     case socket.assigns.live_action do
@@ -31,7 +37,7 @@ defmodule BastionWeb.LinkLive do
          assign(socket,
            page_title: "Ссылки",
            result: result,
-           stats: Link.stats(Enum.map(result.items, & &1.id))
+           stats: Link.stats(Enum.map(result.items, & &1.id), period)
          )}
 
       :new ->
@@ -64,8 +70,18 @@ defmodule BastionWeb.LinkLive do
     end
   end
 
+  defp with_period(path, nil), do: path
+
+  defp with_period(path, p),
+    do: path <> if(String.contains?(path, "?"), do: "&", else: "?") <> "period=" <> p
+
   defp details(socket, link),
-    do: assign(socket, link: link, page_title: link.name, stats: Link.stats([link.id])[link.id])
+    do:
+      assign(socket,
+        link: link,
+        page_title: link.name,
+        stats: Link.stats([link.id], socket.assigns.period)[link.id]
+      )
 
   defp preview(socket, attrs) do
     cs = Link.change(socket.assigns.draft, attrs)
@@ -75,7 +91,10 @@ defmodule BastionWeb.LinkLive do
   @impl true
   def handle_event(event, params, socket) when event in ["filter", "resize"],
     do:
-      {:noreply, push_patch(socket, to: Page.change(@base, socket.assigns.result, event, params))}
+      {:noreply,
+       push_patch(socket,
+         to: Page.change(socket.assigns.list, socket.assigns.result, event, params)
+       )}
 
   def handle_event("preview", %{"link" => attrs} = params, socket) do
     attrs =
@@ -155,14 +174,25 @@ defmodule BastionWeb.LinkLive do
         <.button navigate="/landing/links/new" variant="primary">Создать</.button>
       </:action>
       <:navigation :let={location}>
-        <BastionWeb.LandingLive.landing_navigation tab="links" period="7" location={location} />
+        <BastionWeb.LandingLive.landing_navigation
+          tab="links"
+          period={@period || "7"}
+          location={location}
+        />
       </:navigation>
       <div class="bs-infra-page">
+        <BastionWeb.LandingLive.period_links
+          :if={@live_action != :new}
+          path={@period_path}
+          period={@period}
+          all
+        />
+        <p :if={@live_action != :new} class="bs-infra-muted text-sm">Время московское (МСК)</p>
         <p :if={!@settings.tracking_enabled}>Счётчик выключен. Измерения недоступны.</p>
         <div :if={@live_action == :index} class="bs-infra-card">
           <.data_table
             id="links"
-            base={@base}
+            base={@list}
             result={@result}
             empty="Ссылок не найдено"
           >
@@ -178,7 +208,9 @@ defmodule BastionWeb.LinkLive do
                 <td>
                   <.link
                     class="bs-link break-all"
-                    navigate={Page.path("#{@base}/#{item.id}", @result, @result.page)}
+                    navigate={
+                      Page.path(with_period("#{@base}/#{item.id}", @period), @result, @result.page)
+                    }
                   >{item.name}</.link><p>
                     {DateTime.to_date(item.inserted_at)} · {if item.archived,
                       do: "Архив",
@@ -194,7 +226,11 @@ defmodule BastionWeb.LinkLive do
                   data-label={%{visits: "Визиты", leads: "Заявки", conversion: "Конверсия"}[key]}
                   class="text-right tabular-nums"
                 >
-                  <.link :if={key == :leads} class="bs-link" navigate={"/leads?link_id=#{item.id}"}>{@stats[
+                  <.link
+                    :if={key == :leads}
+                    class="bs-link"
+                    navigate={with_period("/leads?link_id=#{item.id}", @period)}
+                  >{@stats[
                     item.id
                   ][key]}</.link>
                   <span :if={key != :leads}>{if @settings.tracking_enabled,
@@ -287,7 +323,7 @@ defmodule BastionWeb.LinkLive do
           :if={@live_action == :show}
           class="bs-infra-card bs-infra-section grid gap-3 break-all"
         >
-          <h2>Статистика за всё время · {if @link.archived, do: "Архив", else: "Активна"}</h2>
+          <h2>Статистика · {if @link.archived, do: "Архив", else: "Активна"}</h2>
           <dl class="bs-infra-facts">
             <div :for={
               {key, title} <- [
@@ -299,7 +335,11 @@ defmodule BastionWeb.LinkLive do
               ]
             }>
               <dt>{title}</dt><dd>
-                <.link :if={key == :leads} class="bs-link" navigate={"/leads?link_id=#{@link.id}"}>{@stats[
+                <.link
+                  :if={key == :leads}
+                  class="bs-link"
+                  navigate={with_period("/leads?link_id=#{@link.id}", @period)}
+                >{@stats[
                   key
                 ]}</.link>
                 <span :if={key != :leads}>{if @settings.tracking_enabled, do: @stats[key], else: "—"}</span>
