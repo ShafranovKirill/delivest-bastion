@@ -68,10 +68,20 @@ defmodule Bastion.Landing.LeadNotification do
   end
 
   defp prepare_request(delivery) do
-    if delivery.chat_id in recipient_ids() and Repo.get(Lead, delivery.lead_id) do
+    if lead = delivery.chat_id in recipient_ids() && Repo.get(Lead, delivery.lead_id) do
+      snap = Bastion.Landing.Source.read(lead)
+
+      info =
+        Enum.join(
+          Enum.reject([snap["label"], snap["campaign"], snap["placement"]], &is_nil/1),
+          " · "
+        )
+
       params = URI.encode_query(%{tab: "leads", lead: delivery.lead_id})
       url = BastionWeb.Endpoint.url() <> "/landing?" <> params
-      {:send, delivery.chat_id, "Новая заявка с лендинга №#{delivery.lead_id}\n#{url}"}
+
+      {:send, delivery.chat_id,
+       "Новая заявка с лендинга №#{delivery.lead_id} · #{String.replace(info, ~r/[[:cntrl:]]/u, " ")}\n#{url}"}
     else
       :cancelled
     end

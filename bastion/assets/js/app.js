@@ -98,3 +98,13 @@ if (process.env.NODE_ENV === "development") {
   })
 }
 
+
+window.addEventListener("bastion:copy-link", async ({target}) => {
+  try {
+    await navigator.clipboard.writeText(target.dataset.url)
+    target.textContent = "Скопировано"
+    setTimeout(() => { target.textContent = "Копировать" }, 1800)
+  } catch {
+    window.prompt("Скопируйте ссылку", target.dataset.url)
+  }
+})

@@ -107,6 +107,9 @@ defmodule BastionWeb.Router do
       live "/domains/:id", DomainLive.Show, :show
       live "/operations", OperationsLive, :index
       live "/landing", LandingLive, :index
+      live "/landing/links", LinkLive, :index
+      live "/landing/links/new", LinkLive, :new
+      live "/landing/links/:id", LinkLive, :show
       live "/settings/s3", BackupStorageLive, :index
     end
   end

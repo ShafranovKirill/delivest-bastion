@@ -20,7 +20,7 @@ test('session preserves first attribution, slides for 30 minutes, then rotates',
   const session = createSession({ storage, location, referrer: 'https://ref.example/page?email=private', now: () => time, uuid: id });
   const first = session();
   assert.equal(first.utm_source, 'direct');
-  assert.equal(first.referrer, 'https://ref.example/page');
+  assert.equal(first.referrer, 'https://ref.example');
   assert.equal(JSON.stringify(first).includes('private'), false);
   time += 29 * 60 * 1000;
   location.href = 'https://delivest.ru/?utm_source=other';
@@ -62,7 +62,7 @@ test('a later event on the same page keeps the lead session and first attributio
   const first = session();
   location.href = 'https://delivest.ru/?utm_source=other.example.com&utm_medium=referral&utm_campaign=brand&utm_content=delivest_footer';
   assert.deepEqual(session(), first);
-  assert.deepEqual(createSession({ storage, location: { href: 'https://delivest.ru/?utm_source=ads&utm_medium=cpc' }, now: () => 1000, uuid: id })(), first);
+  assert.notEqual(createSession({ storage, location: { href: 'https://delivest.ru/?utm_source=ads&utm_medium=cpc' }, now: () => 1000, uuid: id })().session_id, first.session_id);
 });
 
 test('attribution is bounded before sending a lead', () => {
@@ -72,7 +72,7 @@ test('attribution is bounded before sending a lead', () => {
     uuid: id,
   });
   assert.equal(session().utm_source.length, 300);
-  assert.equal(session().referrer.length, 300);
+  assert.equal(session().referrer, 'https://ref.example');
 });
 
 test('Russian and emoji campaign labels stay within the backend byte limit', () => {
@@ -190,4 +190,21 @@ test('hanging config reaches the deadline and does not hold tracking indefinitel
   const tracking = createTracking({ fetcher: () => new Promise(() => {}), session: () => ({ session_id: 'a' }), path: () => '/' });
   await tracking.track('lead_open');
   assert.equal((await tracking.config).tracking_enabled, false);
+});
+
+test('codes, campaigns and paid clicks rotate visits, preserving only the first session reference', () => {
+  let saved;
+  const storage = { getItem: () => saved, setItem: (_, value) => { saved = value; } };
+  const enter = query => createSession({ storage, location: {href: 'https://delivest.ru/?' + query}, uuid: id })();
+  const first = enter('dl_ref=A&utm_campaign=Сеть');
+  assert.equal(first.utm_campaign, 'Сеть');
+  assert.deepEqual(enter('utm_campaign=Сеть&dl_ref=A'), first);
+  assert.deepEqual(enter(''), first);
+  let prev = first;
+  for (const query of ['dl_ref=B&utm_campaign=Сеть', 'utm_campaign=Весна', 'utm_campaign=Лето', 'yclid=1', 'yclid=2']) {
+    const next = enter(query);
+    assert.notEqual(next.session_id, prev.session_id);
+    assert.equal(next.first_session_id, first.session_id);
+    prev = next;
+  }
 });

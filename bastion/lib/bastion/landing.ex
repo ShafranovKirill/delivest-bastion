@@ -1,9 +1,9 @@
 defmodule Bastion.Landing do
   import Ecto.Query
   alias Bastion.Repo
-  alias Bastion.Landing.{Settings, Event, Lead, LeadNotification}
+  alias Bastion.Landing.{Settings, Event, Lead, LeadNotification, Source}
 
-  @attribution ~w(utm_source utm_medium utm_campaign utm_content utm_term yclid referrer)
+  @attribution ~w(utm_source utm_medium utm_campaign utm_content utm_term yclid referrer dl_ref entry_path first_session_id)
   @events ~w(page_view lead_open lead_success contact_telegram contact_vk contact_phone)
 
   def settings do
@@ -68,7 +68,8 @@ defmodule Bastion.Landing do
              @attribution
            ),
          true <- data["event"] in @events do
-      changeset = Event.changeset(%Event{}, Map.put(data, "attribution", attribution(attrs)))
+      data = if data["path"] in [nil, "/"], do: data, else: Map.put(data, "path", "/")
+      changeset = Event.changeset(%Event{}, Source.attach(data, attribution(attrs)))
       Repo.insert(changeset, on_conflict: :nothing, conflict_target: :event_id)
     else
       false -> {:error, :invalid_or_disabled}
@@ -86,7 +87,7 @@ defmodule Bastion.Landing do
              @attribution
            ),
          true <- byte_size(data["contact"]) >= 5 do
-      changeset = Lead.changeset(%Lead{}, Map.put(data, "attribution", attribution(attrs)))
+      changeset = Lead.changeset(%Lead{}, Source.attach(data, attribution(attrs)))
 
       Repo.transaction(fn -> insert_lead(changeset, data["request_id"]) end)
     else
@@ -163,10 +164,8 @@ defmodule Bastion.Landing do
       Repo.all(
         from e in Event,
           where: e.inserted_at >= ^since and e.event == "page_view",
-          group_by: fragment("COALESCE(NULLIF(?->>'utm_source', ''), 'direct')", e.attribution),
-          select:
-            {fragment("COALESCE(NULLIF(?->>'utm_source', ''), 'direct')", e.attribution),
-             count(e.id)},
+          group_by: e.source,
+          select: {e.source, count(e.id)},
           order_by: [desc: count(e.id)],
           limit: 5
       )
@@ -190,9 +189,12 @@ defmodule Bastion.Landing do
       from l in Lead,
         where:
           l.inserted_at >= ^since and l.inserted_at < ^until_time and
-            (fragment("NULLIF(?->>'yclid', '') IS NOT NULL", l.attribution) or
-               (fragment("?->>'utm_source' = 'yandex'", l.attribution) and
-                  fragment("?->>'utm_medium' IN ('cpc', 'ppc', 'direct')", l.attribution))),
+            ((not is_nil(l.snapshot) and l.source == "yandex" and
+                fragment("?->>'medium' IN ('cpc', 'ppc', 'direct')", l.snapshot)) or
+               (is_nil(l.snapshot) and
+                  (fragment("NULLIF(?->>'yclid', '') IS NOT NULL", l.attribution) or
+                     (fragment("?->>'utm_source' = 'yandex'", l.attribution) and
+                        fragment("?->>'utm_medium' IN ('cpc', 'ppc', 'direct')", l.attribution))))),
         select: count(l.id)
 
     query =
@@ -201,7 +203,12 @@ defmodule Bastion.Landing do
         else:
           from(l in query,
             where:
-              fragment("?->>'utm_campaign'", l.attribution) in ^Enum.map(
+              fragment(
+                "CASE WHEN ? IS NULL THEN ?->>'utm_campaign' ELSE ?->>'campaign' END",
+                l.snapshot,
+                l.attribution,
+                l.snapshot
+              ) in ^Enum.map(
                 campaign_ids,
                 &to_string/1
               )
@@ -260,5 +267,9 @@ defmodule Bastion.Landing do
 
   defp valid?(_, _, _), do: false
   defp blank?(value), do: not is_binary(value) or String.trim(value) == ""
-  defp attribution(attrs), do: Map.take(attrs, @attribution)
+
+  defp attribution(attrs) do
+    raw = Map.take(attrs, @attribution)
+    if raw["entry_path"] == "/", do: raw, else: Map.delete(raw, "entry_path")
+  end
 end

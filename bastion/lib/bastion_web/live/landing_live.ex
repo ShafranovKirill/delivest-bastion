@@ -139,6 +139,7 @@ defmodule BastionWeb.LandingLive do
     assign(socket,
       leads: Landing.list_leads(period),
       lead: lead,
+      source: lead && Landing.Source.read(lead),
       deliveries: if(lead, do: LeadNotification.deliveries(lead.id), else: [])
     )
   end
@@ -262,14 +263,7 @@ defmodule BastionWeb.LandingLive do
       current_path="/landing"
     >
       <:navigation :let={location}>
-        <nav class="bs-page-tabs" aria-label="Разделы лендинга">
-          <.link
-            :for={{tab, label} <- @tabs}
-            id={if location == :sidebar, do: "landing-tab-#{tab}", else: "landing-header-tab-#{tab}"}
-            patch={landing_path(tab, @period)}
-            aria-current={@tab == tab && "page"}
-          >{label}</.link>
-        </nav>
+        <.landing_navigation tab={@tab} period={@period} location={location} />
       </:navigation>
       <div class="bs-infra-page">
         <section :if={@tab == "overview"} id="landing-overview" class="bs-infra-page">
@@ -289,7 +283,7 @@ defmodule BastionWeb.LandingLive do
             </p>
             <dl :if={@summary.sources != []} class="bs-infra-facts">
               <div :for={{source, count} <- @summary.sources}>
-                <dt>{if source == "direct", do: "Прямой", else: source}</dt>
+                <dt>{source || "Без классификации"}</dt>
                 <dd>{count}</dd>
               </div>
             </dl>
@@ -379,7 +373,7 @@ defmodule BastionWeb.LandingLive do
                   </td>
                   <td data-label="Дата">{local_time(lead.inserted_at)}</td>
                   <td data-label="Запрос">{intent_label(lead.intent)}</td>
-                  <td data-label="Источник">{source_label(lead.attribution)}</td>
+                  <td data-label="Источник">{Landing.Source.label(lead)}</td>
                 </tr>
               </tbody>
             </table>
@@ -436,12 +430,15 @@ defmodule BastionWeb.LandingLive do
               </.form>
               <.infrastructure_feedback feedback={@lead_feedback} />
               <h3 class="font-semibold text-sm">Атрибуция</h3>
-              <p :if={franchise_source(@lead.attribution)} class="bs-infra-muted text-sm">
-                Источник: {franchise_source(@lead.attribution)}
+              <p
+                :if={@source["reason"] == "franchise"}
+                class="bs-infra-muted text-sm"
+              >
+                Источник: {Landing.Source.label(@lead)}
               </p>
-              <p :if={map_size(@lead.attribution) == 0} class="bs-infra-muted text-sm">
-                Прямой переход.
-              </p>
+              <p :if={@source["first_label"]}>Первый известный источник · {@source["first_label"]}</p>
+              <p :if={@source["reason"] != "franchise"}>Источник заявки · {@source["label"]}</p>
+              <p :if={@source["mismatch"]}>Метки расходятся с сохранённой ссылкой</p>
               <dl class="bs-infra-facts">
                 <div
                   :for={{key, label} <- @attribution_fields}
@@ -582,26 +579,20 @@ defmodule BastionWeb.LandingLive do
     """
   end
 
-  defp source_label(attribution),
-    do: franchise_source(attribution) || attribution["utm_source"] || "Прямой"
+  def landing_navigation(assigns) do
+    assigns = assign(assigns, :tabs, @tabs)
 
-  defp franchise_source(%{
-         "utm_medium" => "referral",
-         "utm_campaign" => name,
-         "utm_content" => placement,
-         "utm_source" => site
-       })
-       when is_binary(name) and name != "" and is_binary(site) and site != "" do
-    case placement do
-      "delivest_sidebar" -> franchise_source_label(name, site, "Сайдбар")
-      "delivest_footer" -> franchise_source_label(name, site, "Подвал сайта")
-      _ -> nil
-    end
-  end
-
-  defp franchise_source(_), do: nil
-
-  defp franchise_source_label(name, site, placement) do
-    if name == site, do: "#{site} · #{placement}", else: "#{name} · #{site} · #{placement}"
+    ~H"""
+    <nav class="bs-page-tabs" aria-label="Разделы лендинга">
+      <.link
+        :for={{tab, label} <- @tabs}
+        id={if @location == :sidebar, do: "landing-tab-#{tab}", else: "landing-header-tab-#{tab}"}
+        patch={@tab != "links" && landing_path(tab, @period)}
+        navigate={@tab == "links" && landing_path(tab, @period)}
+        aria-current={@tab == tab && "page"}
+      >{label}</.link>
+      <.link navigate="/landing/links" aria-current={@tab == "links" && "page"}>Ссылки</.link>
+    </nav>
+    """
   end
 end
