@@ -196,9 +196,8 @@ defmodule BastionWeb.InstanceLive.Move do
       current_admin={@current_admin}
       page_title={@page_title}
       current_path={~p"/instances/#{@instance.id}/move"}
-      section_path={if @search == "", do: ~p"/instances", else: ~p"/instances?#{%{q: @search}}"}
-      breadcrumbs={[%{path: card_path(@instance.id, @search, "placement"), label: @instance.name}]}
     >
+      <:back_link to={card_path(@instance.id, @search, "placement")} label={@instance.name} />
       <.action_confirmation />
       <div class="bs-infra-page">
         <section class="bs-infra-card bs-infra-section space-y-3">

@@ -659,6 +659,16 @@ defmodule BastionWeb.InstanceLive.Index do
       page_title={@page_title}
       current_path="/instances"
     >
+      <:action>
+        <button
+          id="managed-create-open"
+          type="button"
+          class="bs-button bs-button-primary"
+          phx-click="open_create"
+        >
+          <.icon name="plus" class="size-4" /> Создать<span class="hidden sm:inline">франшизу</span>
+        </button>
+      </:action>
       <div class="bs-infra-toolbar">
         <.form
           for={to_form(%{"search" => @search})}
@@ -680,14 +690,6 @@ defmodule BastionWeb.InstanceLive.Index do
         </.form>
 
         <div class="flex flex-wrap items-center gap-2">
-          <button
-            id="managed-create-open"
-            type="button"
-            class="bs-button bs-button-primary"
-            phx-click="open_create"
-          >
-            <.icon name="plus" class="size-4" /> Создать франшизу
-          </button>
           <.infrastructure_menu
             id="franchise-actions"
             label="Действия с франшизами"

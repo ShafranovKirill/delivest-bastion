@@ -19,7 +19,7 @@ defmodule BastionWeb.NodeLive.Index do
     {:ok,
      socket
      |> assign(
-       page_title: "Серверы",
+       page_title: "Ноды",
        registration_token: nil,
        created_node: nil,
        wizard_step: nil,
@@ -221,17 +221,19 @@ defmodule BastionWeb.NodeLive.Index do
       page_title={@page_title}
       current_path="/nodes"
     >
+      <:action>
+        <.button
+          id="open-install-node"
+          type="button"
+          class="bs-button bs-button-primary"
+          phx-click="open_install"
+        >
+          <.icon name="plus" class="size-4" /> Подключить<span class="hidden sm:inline">сервер</span>
+        </.button>
+      </:action>
       <div class="bs-infra-toolbar">
         <p class="bs-infra-muted text-sm">Всего: {length(@rows)}</p>
         <div class="flex items-center gap-2">
-          <.button
-            id="open-install-node"
-            type="button"
-            class="bs-button bs-button-primary"
-            phx-click="open_install"
-          >
-            <.icon name="plus" class="size-4" /> Подключить сервер
-          </.button>
           <.button
             id="toggle-manual-registration"
             type="button"
@@ -459,7 +461,7 @@ defmodule BastionWeb.NodeLive.Index do
             </tr>
           </tbody>
         </table>
-        <p :if={@rows == []} class="bs-infra-empty">Серверы пока не добавлены.</p>
+        <p :if={@rows == []} class="bs-infra-empty">Ноды пока не добавлены.</p>
       </div>
 
       <.infrastructure_dialog

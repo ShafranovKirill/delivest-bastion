@@ -159,15 +159,15 @@ defmodule BastionWeb.InstanceLive.OverviewComponents do
     ~H"""
     <section id="overview-servers" class="space-y-3">
       <div class="flex items-center justify-between gap-3">
-        <h2 class="text-base font-semibold">Серверы</h2>
-        <.link navigate={~p"/nodes"} class="overview-section-link">Все серверы</.link>
+        <h2 class="text-base font-semibold">Ноды</h2>
+        <.link navigate={~p"/nodes"} class="overview-section-link">Все ноды</.link>
       </div>
       <div class="overview-panel">
         <.empty_state :if={@nodes == []}>Нет подключённых серверов.</.empty_state>
         <table :if={@nodes != []} id="overview-servers-table" class="overview-table" data-slot="table">
           <thead>
             <tr>
-              <th scope="col">Сервер</th>
+              <th scope="col">Нода</th>
               <th scope="col">Связь</th>
               <th scope="col">Готовность</th>
               <th scope="col">Ресурсы</th>

@@ -257,19 +257,21 @@ defmodule BastionWeb.LandingLive do
     <Layouts.app
       flash={@flash}
       current_admin={@current_admin}
-      page_title={@page_title}
+      page_title={elem(List.keyfind(@tabs, @tab, 0), 1)}
+      group_title={@page_title}
       current_path="/landing"
     >
-      <div class="bs-infra-page">
+      <:navigation :let={location}>
         <nav class="bs-page-tabs" aria-label="Разделы лендинга">
           <.link
             :for={{tab, label} <- @tabs}
-            id={"landing-tab-#{tab}"}
+            id={if location == :sidebar, do: "landing-tab-#{tab}", else: "landing-header-tab-#{tab}"}
             patch={landing_path(tab, @period)}
             aria-current={@tab == tab && "page"}
           >{label}</.link>
         </nav>
-
+      </:navigation>
+      <div class="bs-infra-page">
         <section :if={@tab == "overview"} id="landing-overview" class="bs-infra-page">
           <.period_links tab={@tab} period={@period} periods={@periods} />
 

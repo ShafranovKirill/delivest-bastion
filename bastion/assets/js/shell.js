@@ -317,6 +317,24 @@ function onKeydown(event) {
 export function installShell() {
   window.addEventListener("click", requestActionConfirmation, true)
   window.addEventListener("submit", requestActionConfirmation, true)
+  // Only restore the exact list that opened this card, once, in this tab.
+  let origin
+  let restore
+  document.addEventListener("click", event => {
+    const link = event.target.closest("a[data-phx-link='redirect']")
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    restore = link.id === "staff-header-back" && origin?.url === link.href ? origin.y : null
+    if (/^\/(instances|nodes|domains|operations)$/.test(location.pathname)) {
+      origin = {url: location.href, y: window.scrollY}
+    }
+  }, true)
+  window.addEventListener("phx:page-loading-stop", event => {
+    if (event.detail?.kind === "redirect" && restore != null) {
+      const y = restore
+      restore = origin = null
+      requestAnimationFrame(() => window.scrollTo(0, y))
+    }
+  })
   document.addEventListener("click", onClick)
   document.addEventListener("pointerover", warmRegistry)
   document.addEventListener("focusin", warmRegistry)

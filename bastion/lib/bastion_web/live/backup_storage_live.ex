@@ -5,7 +5,7 @@ defmodule BastionWeb.BackupStorageLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, socket |> assign(page_title: "Настройки", checking: false) |> load()}
+    {:ok, socket |> assign(page_title: "Настройки S3", checking: false) |> load()}
   end
 
   @impl true
@@ -73,11 +73,6 @@ defmodule BastionWeb.BackupStorageLive do
       section_path={~p"/settings/s3"}
     >
       <div class="mx-auto max-w-3xl space-y-5">
-        <h1 class="text-2xl font-semibold">Настройки</h1>
-        <nav class="tabs tabs-border" aria-label="Настройки Бастиона">
-          <.link navigate={~p"/settings/s3"} class="tab tab-active" aria-current="page">S3</.link>
-        </nav>
-
         <section
           aria-labelledby="backup-storage-heading"
           class="space-y-4 rounded-lg border border-base-300 bg-base-100 p-5"
