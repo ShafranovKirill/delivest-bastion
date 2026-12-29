@@ -19,14 +19,14 @@ defmodule BastionWeb.InstanceLive.SettingsPanel do
       class="space-y-3"
     >
       <div class="flex flex-wrap gap-2">
-        <button
+        <.button
           :if={!Maintenance.active?(@instance)}
           id="maintenance-open"
           type="button"
-          class="bs-button bs-button-outline"
+          variant="outline"
           phx-click="maintenance_toggle"
           aria-haspopup="dialog"
-        >Обслуживание</button>
+        >Обслуживание</.button>
 
         <.infrastructure_dialog
           :if={@maintenance_open? && !Maintenance.active?(@instance)}
@@ -57,20 +57,20 @@ defmodule BastionWeb.InstanceLive.SettingsPanel do
                 {"120 минут", "120"}
               ]}
             />
-            <button id="maintenance-start" type="submit" class="bs-button bs-button-outline">Включить на выбранное время</button>
+            <.button id="maintenance-start" type="submit" variant="outline">Включить на выбранное время</.button>
           </.form>
         </.infrastructure_dialog>
-        <button
+        <.button
           :if={start_needed?(@instance)}
           id="instance-start"
           type="button"
-          class="bs-button bs-button-outline"
+          variant="outline"
           phx-click="command"
           phx-value-action="start"
           disabled={!@instance.online || busy?(@commands)}
         >
           Включить
-        </button>
+        </.button>
       </div>
       <BastionWeb.InstanceLive.EnvironmentPanel.render context={assigns} />
 
@@ -103,10 +103,10 @@ defmodule BastionWeb.InstanceLive.SettingsPanel do
               phx-submit="install_agent_release"
               class="flex flex-wrap items-end gap-2"
             >
-              <button
+              <.button
                 id="agent-update"
                 type="submit"
-                class="bs-button bs-button-outline"
+                variant="outline"
                 disabled={
                   is_nil(@latest_release) || @latest_loading? ||
                     !Releases.newer?(
@@ -125,27 +125,27 @@ defmodule BastionWeb.InstanceLive.SettingsPanel do
                   @latest_error? -> "Обновление недоступно"
                   true -> "Проверяем версию"
                 end}
-              </button>
+              </.button>
             </.form>
             <p :if={@latest_error?} class="text-sm bs-status-warning">
               Не удалось проверить релизы.
-              <button type="button" phx-click="refresh_latest" class="bs-button bs-link">Повторить</button>
+              <.button type="button" phx-click="refresh_latest" variant="outline" class="bs-link">Повторить</.button>
             </p>
-            <button
+            <.button
               :if={
                 "agent_update" in @instance.actions and
                   "release_manifest_v1" not in @instance.capabilities
               }
               id="agent-update"
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               phx-click="command"
               phx-value-action="agent_update"
               disabled={!@instance.online || busy?(@commands)}
               data-action-confirm="Обновить агент до версии с поддержкой выбора релиза?"
             >
               <.icon name="refresh-cw" class="size-4" /> Обновить агента
-            </button>
+            </.button>
           </div>
           <p :if={"agent_update" not in @instance.actions} class="text-sm bs-status-warning">
             Этот агент не умеет обновлять себя. Один раз обновите его на сервере:

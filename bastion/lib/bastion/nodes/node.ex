@@ -10,8 +10,12 @@ defmodule Bastion.Nodes.Node do
     field :registration_token_hash, :binary, redact: true
     field :credential_hash, :binary, redact: true
     field :credential_revision, :integer, default: 0
+    field :registered_at, :utc_datetime_usec
+    field :probe_session, :binary_id
+    field :ping_supported, :boolean, default: false
     field :credential_revoked_at, :utc_datetime_usec
     field :maintenance, :boolean, default: false
+    field :silenced_until, :utc_datetime_usec
     field :version, :string
     field :last_seen_at, :utc_datetime_usec
     field :sampled_at, :utc_datetime_usec

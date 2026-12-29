@@ -51,6 +51,8 @@ defmodule Bastion.LandingYandexTest do
     Req.Test.stub(Bastion.Http, fn conn -> Plug.Conn.send_resp(conn, 403, "denied") end)
     assert {:error, {:metrika_http, 403}} = Yandex.refresh()
     latest = Landing.settings()
+    assert latest.sync_at == settings.sync_at
+    assert latest.sync_paid_leads == settings.sync_paid_leads
     assert latest.metrika_visits == 12
     assert latest.direct_spend_micros == 5_000_000
     assert latest.sync_error == "Метрика: HTTP 403"

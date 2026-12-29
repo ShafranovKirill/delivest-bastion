@@ -67,11 +67,14 @@ defmodule BastionWeb.LandingTest do
         })
 
       assert {:ok, saved} = Landing.record_lead(attrs)
-      path = "/landing?tab=leads&lead=#{saved.id}"
+      path = "/leads/#{saved.id}"
       {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), path)
 
       assert html =~ "Иван"
-      assert html =~ ~s(data-label="Источник">Кафе и Бар · partner.example · #{label}</td>)
+
+      assert list_html(conn) =~
+               ~s(data-label="Источник">Кафе и Бар · partner.example · #{label}</td>)
+
       assert html =~ "Источник: Кафе и Бар · partner.example · #{label}"
       assert html =~ placement
       assert html =~ "referral"
@@ -91,19 +94,19 @@ defmodule BastionWeb.LandingTest do
     assert {:ok, saved} = Landing.record_lead(attrs)
 
     {:ok, _, html} =
-      live(init_test_session(conn, %{"admin" => "admin"}), "/landing?tab=leads&lead=#{saved.id}")
+      live(init_test_session(conn, %{"admin" => "admin"}), "/leads/#{saved.id}")
 
-    assert html =~ ~s(data-label="Источник">partner.example · Подвал сайта</td>)
+    assert list_html(conn) =~ ~s(data-label="Источник">partner.example · Подвал сайта</td>)
     refute html =~ "partner.example · partner.example"
   end
 
   test "ad sources retain their existing label", %{conn: conn} do
     attrs = Map.merge(lead(), %{"utm_medium" => "cpc", "utm_campaign" => "42"})
     assert {:ok, saved} = Landing.record_lead(attrs)
-    path = "/landing?tab=leads&lead=#{saved.id}"
+    path = "/leads/#{saved.id}"
     {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), path)
 
-    assert html =~ ~s(data-label="Источник">yandex</td>)
+    assert list_html(conn) =~ ~s(data-label="Источник">yandex</td>)
     refute html =~ "Источник: yandex"
   end
 
@@ -212,13 +215,8 @@ defmodule BastionWeb.LandingTest do
       payload = Jason.decode!(body)
       id = payload["chat_id"]
       [_, url] = String.split(payload["text"], "\n", parts: 2)
-      assert %URI{path: "/landing", query: query} = URI.parse(url)
-
-      assert URI.decode_query(query) == %{
-               "lead" => to_string(response["lead_id"]),
-               "tab" => "leads"
-             }
-
+      assert URI.parse(url).path == "/leads/#{response["lead_id"]}"
+      assert URI.parse(url).query == nil
       refute payload["text"] =~ lead()["contact"]
       send(owner, {:telegram, id})
 
@@ -233,6 +231,17 @@ defmodule BastionWeb.LandingTest do
     assert {:error, {:telegram_rejected, 200}} = LeadNotification.perform(second)
     assert_received {:telegram, "42"}
     assert_received {:telegram, "43"}
+    id = response["lead_id"]
+    [ok, failed] = LeadNotification.deliveries(id)
+    assert {:error, :unavailable} = LeadNotification.retry(id, ok.id)
+    assert {:error, :unavailable} = LeadNotification.retry(id + 1, failed.id)
+    {:ok, v, _} = live(init_test_session(conn, %{"admin" => "admin"}), "/leads?telegram=failed")
+    render_click(element(v, "#lead-open-#{id}"))
+    render_click(element(v, "#lead-delivery-#{failed.id} button"))
+    assert has_element?(v, "#lead-delivery-#{failed.id}", "Ожидает отправки")
+    assert {:error, :unavailable} = LeadNotification.retry(id, failed.id)
+    assert length(jobs()) == 3
+    assert Repo.get!(Lead, id).status == "new"
 
     Req.Test.stub(Bastion.Http, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn)
@@ -305,7 +314,7 @@ defmodule BastionWeb.LandingTest do
 
     lead = Repo.get!(Lead, response["lead_id"])
     Repo.update!(Ecto.Changeset.change(lead, inserted_at: ~U[2026-01-01 10:00:00Z]))
-    path = "/landing?tab=leads&lead=#{lead.id}"
+    path = "/leads/#{lead.id}"
     {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), path)
     assert html =~ "Требуется сверка с чатом"
   end
@@ -393,10 +402,8 @@ defmodule BastionWeb.LandingTest do
 
   test "admin changes lead status", %{conn: conn} do
     assert {:ok, lead} = Landing.record_lead(lead())
-    {:ok, live, _} = live(init_test_session(conn, %{"admin" => "admin"}), "/landing")
-    table = render_click(element(live, "#landing-tab-leads"))
-    refute table =~ lead.contact
-
+    {:ok, live, _} = live(init_test_session(conn, %{"admin" => "admin"}), "/leads")
+    assert has_element?(live, "#landing-lead-#{lead.id}", lead.contact)
     details = render_click(element(live, "#lead-open-#{lead.id}"))
     assert details =~ lead.contact
     assert details =~ "Атрибуция"
@@ -405,7 +412,62 @@ defmodule BastionWeb.LandingTest do
     |> form("#lead-status-#{lead.id}", %{"status" => "contacted"})
     |> render_submit()
 
+    assert has_element?(live, "#lead-history", "admin · Новая → Связались")
+    render_click(element(live, "#staff-header-back"))
     assert has_element?(live, "#landing-lead-#{lead.id}", "Связались")
     assert Repo.get!(Lead, lead.id).status == "contacted"
+    assert {:error, :stale} = Landing.Leads.change_status(lead, "closed", "other")
+    assert {:ok, _} = Landing.Leads.change_status(lead, "contacted", "admin")
+    assert length(Landing.Leads.history(lead.id)) == 1
+  end
+
+  defp list_html(conn) do
+    {:ok, _, html} = live(init_test_session(conn, %{"admin" => "admin"}), "/leads")
+    html
+  end
+
+  test "all 205 rows, private search, oldest card and back", %{conn: conn} do
+    rows = Bastion.Inventory.leads()
+    oldest = List.last(rows)
+    Repo.update!(Ecto.Changeset.change(oldest, inserted_at: ~U[2025-01-01 10:00:00Z]))
+    query = Landing.Leads.query(%{}, "", "asc")
+
+    ids =
+      for n <- 1..11,
+          row <- BastionWeb.Shared.Page.query(query, %{page: n, size: 20}).items,
+          do: row.id
+
+    assert ids == Enum.map(rows, & &1.id)
+    {:ok, v, _} = live(init_test_session(conn, %{"admin" => "admin"}), "/leads")
+    assert has_element?(v, "[data-pagination]", "205")
+    assert has_element?(v, "#leads-filters[method=post]")
+
+    v
+    |> form("#leads-filters", contact_search: oldest.contact, source: "vk", sort: "desc")
+    |> render_change()
+
+    path = assert_patch(v)
+    refute path =~ "demo205"
+    assert has_element?(v, "#lead-open-#{oldest.id}")
+    refute has_element?(v, "[data-pagination]")
+    render_click(element(v, "#lead-open-#{oldest.id}"))
+    assert has_element?(v, "#staff-header-back")
+    v |> form("#lead-status-#{oldest.id}", status: "qualified") |> render_submit()
+    render_click(element(v, "#staff-header-back"))
+    assert_patch(v)
+    assert has_element?(v, "#landing-lead-#{oldest.id}", "Подходит")
+    assert has_element?(v, "#leads-q[value='#{oldest.contact}']")
+    render_click(element(v, "#leads-filters a", "Сбросить"))
+    assert has_element?(v, "[data-pagination]", "205")
+    assert has_element?(v, "#leads-filters[method=post]")
+  end
+
+  test "old bookmarks keep public filters only", %{conn: conn} do
+    conn = init_test_session(conn, %{"admin" => "admin"})
+
+    assert {:error, {:live_redirect, %{to: "/leads/42?page=2&period=30"}}} =
+             live(conn, "/landing?tab=leads&lead=42&period=30&page=2&q=private")
+
+    assert {:error, {:live_redirect, %{to: "/leads"}}} = live(conn, "/landing?tab=leads")
   end
 end

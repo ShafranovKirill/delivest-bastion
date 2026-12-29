@@ -1,40 +1,101 @@
 defmodule Bastion.Checks.External do
   @checked ["api", "site"]
 
-  def run(hosts) when is_map(hosts) do
-    hosts
-    |> Map.take(@checked)
-    |> Enum.reject(fn {_kind, host} -> host in [nil, ""] end)
-    |> Map.new(fn {kind, host} -> {kind, check(host, kind)} end)
+  def run(hosts, timeout \\ 10_000) do
+    tasks =
+      for kind <- @checked,
+          host = hosts[kind],
+          is_binary(host),
+          String.trim(host) != "",
+          part <- [:http, :cert] do
+        task =
+          Task.Supervisor.async_nolink(Bastion.TaskSupervisor, fn ->
+            case part do
+              :http -> request(host, kind)
+              :cert -> cert_expires_at(host)
+            end
+          end)
+
+        {{kind, part}, task}
+      end
+
+    results = tasks |> Enum.map(&elem(&1, 1)) |> Task.yield_many(timeout)
+
+    values =
+      Map.new(Enum.zip(tasks, results), fn {{key, _}, {task, result}} ->
+        value =
+          case result || Task.shutdown(task, :brutal_kill) do
+            {:ok, value} -> value
+            {:exit, _} -> :failed
+            nil -> nil
+          end
+
+        {key, value}
+      end)
+
+    Map.new(@checked, fn kind ->
+      http =
+        case Map.fetch(values, {kind, :http}) do
+          :error ->
+            %{"ok" => false, "error" => "Проверка не настроена", "reason" => "unconfigured"}
+
+          {:ok, nil} ->
+            %{"ok" => false, "error" => "timeout", "reason" => "timeout", "ms" => timeout}
+
+          {:ok, :failed} ->
+            raise "HTTP probe failed"
+
+          {:ok, value} ->
+            value
+        end
+
+      cert = values[{kind, :cert}]
+      {kind, Map.put(http, "cert_expires_at", if(is_binary(cert), do: cert))}
+    end)
   end
 
   def check(host), do: check(host, "site")
+  def check(host, kind), do: run(%{kind => host})[kind]
 
-  def check(host, kind) do
+  defp request(host, kind) do
     started = System.monotonic_time(:millisecond)
     path = if kind == "api", do: "/ready", else: "/"
 
     http =
       case Req.get(
              "https://#{host}#{path}",
-             [retry: false, redirect: false, receive_timeout: 10_000] ++ req_options()
+             [retry: false, redirect: false, decode_body: false, receive_timeout: 10_000] ++
+               req_options()
            ) do
         {:ok, %{status: 200, body: body}} ->
           if ready?(kind, body),
             do: %{"ok" => true, "status" => 200},
-            else: %{"ok" => false, "status" => 200, "error" => "приложение не готово"}
+            else: %{
+              "ok" => false,
+              "status" => 200,
+              "reason" => "not_ready",
+              "error" => "приложение не готово"
+            }
 
         {:ok, %{status: status}} ->
-          %{"ok" => false, "status" => status}
+          %{"ok" => false, "status" => status, "reason" => "http"}
 
         {:error, error} ->
-          %{"ok" => false, "error" => Exception.message(error)}
+          reason = classify(error)
+          %{"ok" => false, "error" => reason, "reason" => reason}
       end
 
     http
     |> Map.put("ms", System.monotonic_time(:millisecond) - started)
-    |> Map.put("cert_expires_at", cert_expires_at(host))
   end
+
+  defp classify(%{reason: reason}), do: classify(reason)
+  defp classify(reason) when reason in [:nxdomain, :eai_noname, :eai_again], do: "dns"
+  defp classify(reason) when reason in [:timeout, :connect_timeout, :recv_timeout], do: "timeout"
+  defp classify({:tls_alert, _}), do: "tls"
+  defp classify({:bad_cert, _}), do: "tls"
+  defp classify(reason) when reason in [:closed, :econnrefused], do: "connection"
+  defp classify(_), do: "transport"
 
   # An answer is not readiness: the API has to confirm its status, and the site
   # has to return the application document instead of an error or maintenance page.
@@ -43,7 +104,9 @@ defmodule Bastion.Checks.External do
   defp ready?("api", body) when is_binary(body),
     do: match?({:ok, %{"status" => "ok"}}, Jason.decode(body))
 
-  defp ready?("site", body) when is_binary(body), do: String.contains?(body, ~s(id="app"))
+  defp ready?("site", body) when is_binary(body),
+    do: Regex.match?(~r/<[a-zA-Z][^>]*\sid\s*=\s*["']app["'][^>]*>/, body)
+
   defp ready?(_kind, _body), do: false
 
   def cert_expires_at(host) do

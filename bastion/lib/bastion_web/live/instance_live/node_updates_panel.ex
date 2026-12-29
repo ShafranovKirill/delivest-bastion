@@ -13,22 +13,22 @@ defmodule BastionWeb.InstanceLive.NodeUpdatesPanel do
       <div class="bs-infra-toolbar">
         <h2 class="font-semibold">Обновление Delivest</h2>
         <div class="flex flex-wrap gap-2">
-          <button
+          <.button
             id="managed-refresh-release"
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="refresh_latest"
             disabled={@managed_release_state == :loading}
           >
             Проверить обновления
-          </button>
-          <a
+          </.button>
+          <.button
             :if={@managed_latest}
             href={"https://github.com/ShafranovKirill/delivest/releases/tag/v#{@managed_latest.version}"}
-            class="bs-button bs-button-outline"
+            variant="outline"
             target="_blank"
             rel="noopener noreferrer"
-          >Что изменилось</a>
+          >Что изменилось</.button>
         </div>
       </div>
       <dl class="bs-infra-facts">
@@ -73,16 +73,16 @@ defmodule BastionWeb.InstanceLive.NodeUpdatesPanel do
 
   defp technical_detail_button(assigns) do
     ~H"""
-    <button
+    <.button
       id={"detail-#{@record.id}"}
       type="button"
-      class="bs-button bs-button-outline"
+      variant="outline"
       phx-click="open_technical_detail"
       phx-value-id={@record.id}
       aria-haspopup="dialog"
     >
       {@label}
-    </button>
+    </.button>
     """
   end
 end

@@ -1,8 +1,12 @@
 import { createSession, createTracking } from './landing-client.mjs';
 
+let allowStorage = false;
 const session = createSession({
-  storage: (() => { try { return window.localStorage; } catch { return undefined; } })(),
-  location: window.location,
+  storage: {
+    getItem: (key: string) => allowStorage ? window.localStorage.getItem(key) : null,
+    setItem: (key: string, value: string) => { if (allowStorage) window.localStorage.setItem(key, value); },
+  },
+  location: { href: window.location.href },
   referrer: document.referrer,
 });
 
@@ -21,7 +25,8 @@ function loadMetrika(counter: number) {
   current.ym(counter, 'init', { clickmap: false, trackLinks: false, accurateTrackBounce: false, webvisor: false });
 }
 
-const tracking = createTracking({ fetcher: window.fetch.bind(window), session, path: () => location.pathname, loadMetrika });
+const tracking = createTracking({ fetcher: window.fetch.bind(window), session, path: () => "/", loadMetrika });
+void tracking.config.then(config => { allowStorage = config.tracking_enabled; });
 void tracking.track('page_view');
 
 export function currentSession() { return session(); }

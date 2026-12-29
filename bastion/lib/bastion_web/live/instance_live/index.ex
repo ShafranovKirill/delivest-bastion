@@ -1,5 +1,6 @@
 defmodule BastionWeb.InstanceLive.Index do
   use BastionWeb, :live_view
+  alias BastionWeb.Shared.Page
 
   import BastionWeb.InstanceLive.Components, only: [health_badge: 1, open_link: 1]
   import BastionWeb.Shared.InfrastructureComponents
@@ -60,10 +61,7 @@ defmodule BastionWeb.InstanceLive.Index do
   def handle_params(params, _uri, socket) do
     search = if is_binary(params["q"]), do: params["q"], else: ""
 
-    socket =
-      if socket.assigns.search == search,
-        do: socket,
-        else: socket |> assign(search: search) |> load()
+    socket = socket |> assign(search: search, page: Page.params(params), order: %{}) |> load()
 
     {:noreply, restore_create(socket, params["draft"])}
   end
@@ -94,6 +92,11 @@ defmodule BastionWeb.InstanceLive.Index do
   end
 
   @impl true
+  def handle_event("resize", params, socket),
+    do:
+      {:noreply,
+       push_patch(socket, to: Page.change("/instances", socket.assigns.page, "resize", params))}
+
   def handle_event("search", %{"search" => query}, socket) do
     draft = socket.assigns.create_draft
 
@@ -451,11 +454,23 @@ defmodule BastionWeb.InstanceLive.Index do
       end)
       |> Enum.sort_by(
         &{FranchiseOverview.state_rank(&1.state), health_rank(&1.health),
-         String.downcase(&1.instance.name)}
+         String.downcase(&1.instance.name), &1.instance.id}
       )
+
+    # Keep the initial priority order while live status updates arrive.
+    prior = socket.assigns.order
+    rows = Enum.sort_by(rows, &Map.get(prior, &1.instance.id, map_size(prior)))
+    order = rows |> Enum.with_index() |> Map.new(fn {row, index} -> {row.instance.id, index} end)
+    page = socket.assigns.page
+    pages = max(1, ceil(length(rows) / page.size))
+    number = min(page.page, pages)
+    result = Map.merge(page, %{page: number, pages: pages, total: length(rows)})
+    rows = Enum.slice(rows, (number - 1) * page.size, page.size)
 
     socket
     |> assign(
+      result: result,
+      order: order,
       instance_count: length(instances),
       ready_nodes: Enum.filter(Nodes.list_nodes(), &ready_to_create?/1),
       managed_release: managed_release,
@@ -659,6 +674,16 @@ defmodule BastionWeb.InstanceLive.Index do
       page_title={@page_title}
       current_path="/instances"
     >
+      <:action>
+        <.button
+          id="managed-create-open"
+          type="button"
+          variant="primary"
+          phx-click="open_create"
+        >
+          <.icon name="plus" class="size-4" /> Создать<span class="hidden sm:inline">франшизу</span>
+        </.button>
+      </:action>
       <div class="bs-infra-toolbar">
         <.form
           for={to_form(%{"search" => @search})}
@@ -680,14 +705,6 @@ defmodule BastionWeb.InstanceLive.Index do
         </.form>
 
         <div class="flex flex-wrap items-center gap-2">
-          <button
-            id="managed-create-open"
-            type="button"
-            class="bs-button bs-button-primary"
-            phx-click="open_create"
-          >
-            <.icon name="plus" class="size-4" /> Создать франшизу
-          </button>
           <.infrastructure_menu
             id="franchise-actions"
             label="Действия с франшизами"
@@ -850,9 +867,10 @@ defmodule BastionWeb.InstanceLive.Index do
           >
             {@managed_rollout_error}
           </p>
-          <button
+          <.button
+            type="submit"
             id="managed-rollout-start"
-            class="bs-button bs-button-primary"
+            variant="primary"
             phx-disable-with="Запускаем…"
             disabled={
               @rollout_preview.targets == [] or not match?({:ok, _}, @rollout_preview.release) or
@@ -863,7 +881,7 @@ defmodule BastionWeb.InstanceLive.Index do
                   & &1.id
                 )
             }
-          >Начать обновление</button>
+          >Начать обновление</.button>
         </.form>
         <div :if={@managed_rollout} id="managed-rollout-progress" class="bs-infra-divider space-y-2">
           <p>
@@ -875,18 +893,20 @@ defmodule BastionWeb.InstanceLive.Index do
           <p :if={@managed_rollout.paused_reason} class="bs-infra-muted">
             {@managed_rollout.paused_reason}
           </p>
-          <button
+          <.button
             :if={@managed_rollout.status == "running"}
+            type="button"
             phx-click="managed_rollout_pause"
             phx-value-id={@managed_rollout.id}
-            class="bs-button bs-button-outline"
-          >Приостановить очередь</button>
-          <button
+            variant="outline"
+          >Приостановить очередь</.button>
+          <.button
             :if={@managed_rollout.status == "paused"}
+            type="button"
             phx-click="managed_rollout_resume"
             phx-value-id={@managed_rollout.id}
-            class="bs-button bs-button-outline"
-          >Продолжить очередь</button>
+            variant="outline"
+          >Продолжить очередь</.button>
           <ul class="space-y-1">
             <li :for={item <- Enum.sort_by(@managed_rollout.items, & &1.position)} class="break-words">
               <.link navigate={instance_path(item.instance_id, @search)} class="bs-link">{item.instance.name}</.link>
@@ -1008,6 +1028,7 @@ defmodule BastionWeb.InstanceLive.Index do
             </tr>
           </tbody>
         </table>
+        <.pagination result={@result} id="instances" base="/instances" />
         <p :if={@instance_count == 0} id="instances-empty" class="bs-infra-empty">
           {if @search == "", do: "Франшиз пока нет.", else: "По этому запросу франшизы не найдены."}
         </p>

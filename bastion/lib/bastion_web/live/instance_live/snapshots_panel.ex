@@ -29,10 +29,10 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
                 Хранится последняя проверенная копия. Архив содержит приватные файлы и ключи интеграций.
               </p>
             </div>
-            <button
+            <.button
               id="snapshot-now"
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               phx-click="full_snapshot"
               disabled={
                 !@instance.online || busy?(@commands) || !snapshots_supported?(@instance) ||
@@ -41,7 +41,7 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
               data-action-confirm="Создать полный слепок сейчас? На время копирования сайт будет остановлен."
             >
               Создать сейчас
-            </button>
+            </.button>
           </div>
           <p :if={!snapshots_supported?(@instance)} class="text-sm bs-status-warning">
             Агент этого экземпляра не поддерживает полный слепок.
@@ -75,13 +75,13 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
             <span>Готовый слепок: {datetime(@snapshot_latest.finished_at)}</span>
             <span>{format_size(@snapshot_latest.size)}</span>
             <.status_badge label="проверен" tone={:success} />
-            <.link
+            <.button
               id="snapshot-download"
               href={~p"/backups/snapshots/#{@snapshot_latest.id}/download"}
-              class="bs-button bs-button-outline"
+              variant="outline"
             >
               <.icon name="download" class="size-4" /> Скачать
-            </.link>
+            </.button>
           </div>
           <p :if={!@snapshot_latest} id="snapshot-empty" class="text-sm bs-infra-muted">
             Готового слепка пока нет.
@@ -102,15 +102,16 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
                 &lt;имя базы&gt;_before_restore до следующего восстановления.
               </p>
             </div>
-            <button
+            <.button
               id="backup-now"
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               phx-click="backup"
+              data-action-confirm="Создать резервную копию базы данных?"
               disabled={!@instance.online || busy?(@commands) || !backups_supported?(@instance)}
             >
               <.icon name="database" class="size-4" /> Сделать бэкап
-            </button>
+            </.button>
           </div>
 
           <p :if={!backups_supported?(@instance)} class="text-sm bs-status-warning">
@@ -172,17 +173,17 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
                     {backup.requested_by}
                   </td>
                   <td class="bs-infra-row-actions">
-                    <.link
+                    <.button
                       :if={backup.status == "ok"}
                       href={~p"/backups/#{backup.id}/download"}
-                      class="bs-button"
+                      variant="outline"
                     >
                       <.icon name="download" class="size-4" /> Скачать
-                    </.link>
-                    <button
+                    </.button>
+                    <.button
                       :if={backup.status == "ok"}
                       type="button"
-                      class="bs-button bs-danger"
+                      variant="danger"
                       phx-click="restore"
                       phx-value-backup_id={backup.id}
                       disabled={
@@ -192,7 +193,7 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
                       data-action-confirm={"Восстановить базу #{@instance.name} из бэкапа от #{datetime(backup.inserted_at)}? Всё, что появилось после него, пропадёт из рабочей базы."}
                     >
                       Восстановить
-                    </button>
+                    </.button>
                   </td>
                 </tr>
                 <tr :if={@backups == []}>
@@ -202,14 +203,14 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
             </table>
           </div>
 
-          <button
+          <.button
             id="restore-file-open"
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             data-open-dialog="restore-file-panel"
           >
             Загрузить дамп для восстановления
-          </button>
+          </.button>
           <.infrastructure_dialog
             id="restore-file-panel"
             title="Восстановить из файла"
@@ -230,9 +231,9 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
                 <label class="bs-button bs-button-outline bs-file-picker">
                   Выбрать файл <.live_file_input upload={@uploads.dump} class="sr-only" />
                 </label>
-                <button
+                <.button
                   type="submit"
-                  class="bs-button bs-danger bs-button-outline"
+                  variant="danger"
                   disabled={
                     @uploads.dump.entries == [] || !@instance.online || busy?(@commands) ||
                       !backups_supported?(@instance)
@@ -240,7 +241,7 @@ defmodule BastionWeb.InstanceLive.SnapshotsPanel do
                   data-action-confirm={"Заменить базу #{@instance.name} базой из файла? Текущие данные пропадут из рабочей базы."}
                 >
                   <.icon name="upload" class="size-4" /> Восстановить из файла
-                </button>
+                </.button>
               </div>
               <div :for={entry <- @uploads.dump.entries} class="text-xs space-y-1">
                 <div class="flex items-center gap-2">

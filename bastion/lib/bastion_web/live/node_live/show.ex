@@ -1,6 +1,7 @@
 defmodule BastionWeb.NodeLive.Show do
   use BastionWeb, :live_view
 
+  alias BastionWeb.Shared.Page
   alias Bastion.{Fleet, NodeMaintenance, Nodes}
   alias BastionWeb.NodeLive.Status
   import BastionWeb.Shared.InfrastructureComponents
@@ -32,6 +33,20 @@ defmodule BastionWeb.NodeLive.Show do
   end
 
   @impl true
+  def handle_params(params, _, socket),
+    do:
+      {:noreply,
+       assign(socket,
+         listing: Page.params(params),
+         base: ~p"/nodes/#{socket.assigns.node.id}/placements"
+       )}
+
+  @impl true
+  def handle_event(event, params, socket) when event in ["filter", "resize"] do
+    path = Page.change(socket.assigns.base, socket.assigns.listing, event, params)
+    {:noreply, push_patch(socket, to: path, replace: true)}
+  end
+
   def handle_event("toggle_maintenance", %{"enabled" => enabled}, socket) do
     node = socket.assigns.node
 
@@ -153,11 +168,12 @@ defmodule BastionWeb.NodeLive.Show do
 
   defp load(socket) do
     node = Nodes.get_node(socket.assigns.node.id)
-    operations = Enum.filter(Nodes.list_operations(), &(&1.node_id == node.id))
+    operations = Nodes.for_node(node.id)
 
     install_operation = Nodes.current_install_operation(node)
 
     assign(socket,
+      measurement_time: DateTime.utc_now(),
       node: node,
       resources: Fleet.node_resources(node),
       connection: Status.connection_label(node),
@@ -184,6 +200,15 @@ defmodule BastionWeb.NodeLive.Show do
 
   @impl true
   def render(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :result,
+        Page.select(assigns.placements, assigns.listing, fn p ->
+          {p.instance.name, p.instance_id}
+        end)
+      )
+
     ~H"""
     <Layouts.app
       flash={@flash}
@@ -192,20 +217,40 @@ defmodule BastionWeb.NodeLive.Show do
       current_path={~p"/nodes/#{@node.id}"}
     >
       <div class="bs-infra-page">
-        <div class="bs-infra-toolbar">
+        <nav class="bs-page-tabs" aria-label="Разделы ноды">
+          <.link
+            :for={
+              {action, label} <- [
+                show: "Обзор",
+                placements: "Размещения",
+                metrics: "Метрики",
+                history: "История",
+                settings: "Настройки"
+              ]
+            }
+            patch={section_path(@node.id, action)}
+            aria-current={@live_action == action && "page"}
+          >{label}</.link>
+        </nav>
+        <BastionWeb.Measurement.card
+          :if={@live_action == :show}
+          target={@node}
+          now={@measurement_time}
+        />
+        <div :if={@live_action in [:settings, :show, :placements]} class="bs-infra-toolbar">
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <.status_badge :if={@node.maintenance} label="Обслуживание" tone={:warning} />
             <span class="bs-infra-muted text-sm">Node {@node.version || "—"}</span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button
+            <.button
               id="prepare-placement-open"
               type="button"
-              class="bs-button bs-button-primary"
+              variant="primary"
               data-open-dialog="prepare-placement-panel"
             >
               Подготовить размещение
-            </button>
+            </.button>
             <.infrastructure_menu id="node-actions" label="Действия с сервером">
               <button type="button" class="bs-menu-item" data-open-dialog="node-installation">Подробности установки</button>
               <button type="button" class="bs-menu-item" data-open-dialog="node-addresses">Публичные IP</button>
@@ -237,7 +282,11 @@ defmodule BastionWeb.NodeLive.Show do
           </div>
         </div>
 
-        <section class="bs-infra-card bs-infra-section" aria-label="Состояние сервера">
+        <section
+          :if={@live_action in [:show, :settings]}
+          class="bs-infra-card bs-infra-section"
+          aria-label="Состояние сервера"
+        >
           <dl class="bs-infra-facts">
             <div>
               <dt class="text-sm bs-infra-muted">Установка</dt><dd id="install-status">
@@ -267,6 +316,9 @@ defmodule BastionWeb.NodeLive.Show do
           <p class="bs-infra-muted mt-2 text-xs">
             Последняя связь: {Fleet.time(@node.last_seen_at)} · Франшиз: {length(@placements)}
           </p>
+          <p :if={Bastion.Monitoring.silence(@node, DateTime.utc_now())}>
+            {Bastion.Monitoring.silence(@node, DateTime.utc_now())}
+          </p>
           <p :if={@node.maintenance} id="node-maintenance" class="mt-2 text-sm text-warning">
             Новые размещения приостановлены. Действующие установки продолжают работать.
           </p>
@@ -286,18 +338,19 @@ defmodule BastionWeb.NodeLive.Show do
                 @current_operation.status
               )}
             </p>
-            <button
+            <.button
               id="node-operations-open"
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               data-open-dialog="node-operations"
             >
               Операции сервера
-            </button>
+            </.button>
           </div>
         </section>
 
         <section
+          :if={@live_action == :metrics}
           class="bs-infra-card bs-infra-section"
           aria-label="Ресурсы и сертификаты"
         >
@@ -345,20 +398,26 @@ defmodule BastionWeb.NodeLive.Show do
           </div>
         </section>
 
-        <section class="bs-infra-card" aria-labelledby="node-placements-title">
+        <section
+          :if={@live_action in [:show, :placements]}
+          class="bs-infra-card"
+          aria-labelledby="node-placements-title"
+        >
           <h2 id="node-placements-title" class="bs-infra-section font-semibold">
             Франшизы на сервере
           </h2>
-          <table class="bs-infra-table" data-slot="table">
-            <thead>
-              <tr>
-                <th scope="col">Франшиза</th><th scope="col">Размещение</th><th scope="col">
-                  <span class="sr-only">Действия</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={placement <- @placements} id={"node-placement-#{placement.instance_id}"}>
+          <.data_table
+            id="placements"
+            base={@base}
+            result={@result}
+            empty="Нет размещённых франшиз."
+          >
+            <:heading>
+              <th scope="col">Франшиза</th><th scope="col">Размещение</th><th scope="col">
+                <span class="sr-only">Действия</span>
+              </th>
+            </:heading><:row :let={items}>
+              <tr :for={placement <- items} id={"node-placement-#{placement.instance_id}"}>
                 <td>
                   <.link
                     navigate={~p"/instances/#{placement.instance_id}"}
@@ -418,25 +477,21 @@ defmodule BastionWeb.NodeLive.Show do
                     }
                     return_focus={"placement-actions-#{placement.instance_id}"}
                   >
-                    <button
+                    <.button
                       type="button"
-                      class={[
-                        "bs-button",
-                        if(action == "stop", do: "bs-button-danger", else: "bs-button-primary")
-                      ]}
+                      variant={if action == "stop", do: "danger", else: "primary"}
                       phx-click="command"
                       phx-value-instance-id={placement.instance_id}
                       phx-value-action={action}
                       data-close-dialog
                     >
                       {action_label(action)}
-                    </button>
+                    </.button>
                   </.infrastructure_confirmation>
                 </td>
               </tr>
-            </tbody>
-          </table>
-          <p :if={@placements == []} class="bs-infra-empty">Нет размещённых франшиз.</p>
+            </:row>
+          </.data_table>
         </section>
       </div>
 
@@ -477,20 +532,20 @@ defmodule BastionWeb.NodeLive.Show do
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button
+          <.button
             :if={@can_retry_install}
             type="button"
-            class="bs-button bs-button-primary"
+            variant="primary"
             data-open-dialog="node-retry"
             data-close-dialog
-          >Повторить установку</button>
-          <button
+          >Повторить установку</.button>
+          <.button
             :if={@can_cancel_install}
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             data-open-dialog="node-cancel-install"
             data-close-dialog
-          >Отменить установку</button>
+          >Отменить установку</.button>
         </div>
       </.infrastructure_dialog>
 
@@ -518,10 +573,12 @@ defmodule BastionWeb.NodeLive.Show do
           />
           <.input name="node[password]" value="" type="password" label="Пароль" />
           <.input name="node[private_key]" value="" type="textarea" label="Ключ" />
-          <button
-            class="bs-button bs-button-primary justify-self-end"
+          <.button
+            type="submit"
+            variant="primary"
+            class="justify-self-end"
             phx-disable-with="Запускаем…"
-          >Повторить установку</button>
+          >Повторить установку</.button>
         </.form>
         <.infrastructure_feedback feedback={@form_feedback[:retry]} />
       </.infrastructure_dialog>
@@ -547,10 +604,12 @@ defmodule BastionWeb.NodeLive.Show do
             value={@node.public_ipv6 || ""}
             label="Публичный IPv6"
           />
-          <button
-            class="bs-button bs-button-primary justify-self-end"
+          <.button
+            type="submit"
+            variant="primary"
+            class="justify-self-end"
             phx-disable-with="Сохраняем…"
-          >Сохранить IP</button>
+          >Сохранить IP</.button>
         </.form>
         <.infrastructure_feedback feedback={@form_feedback[:addresses]} />
       </.infrastructure_dialog>
@@ -583,11 +642,13 @@ defmodule BastionWeb.NodeLive.Show do
           />
           <.input name="placement[site_host]" value="" label="Адрес сайта" />
           <.input name="placement[api_host]" value="" label="Адрес API" />
-          <button
-            class="bs-button bs-button-primary justify-self-end"
+          <.button
+            type="submit"
+            variant="primary"
+            class="justify-self-end"
             disabled={@node.maintenance}
             phx-disable-with="Готовим…"
-          >Подготовить</button>
+          >Подготовить</.button>
         </.form>
         <p :if={@created_instance_id} class="text-sm">
           ID подготовленной франшизы: <code class="select-all">{@created_instance_id}</code>
@@ -605,13 +666,13 @@ defmodule BastionWeb.NodeLive.Show do
         }
         return_focus="node-actions"
       >
-        <button
+        <.button
           type="button"
-          class="bs-button bs-button-primary"
+          variant="primary"
           phx-click="toggle_maintenance"
           phx-value-enabled={to_string(!@node.maintenance)}
           data-close-dialog
-        >Подтвердить</button>
+        >Подтвердить</.button>
       </.infrastructure_confirmation>
 
       <.infrastructure_confirmation
@@ -621,12 +682,12 @@ defmodule BastionWeb.NodeLive.Show do
         description="Bastion перестанет ожидать текущую установку. Повторить подключение можно из карточки сервера."
         return_focus="node-actions"
       >
-        <button
+        <.button
           type="button"
-          class="bs-button bs-button-danger"
+          variant="danger"
           phx-click="cancel_stalled_install"
           data-close-dialog
-        >Отменить установку</button>
+        >Отменить установку</.button>
       </.infrastructure_confirmation>
 
       <.infrastructure_dialog
@@ -639,15 +700,15 @@ defmodule BastionWeb.NodeLive.Show do
           <code class="block break-all select-all">{@registration_token}</code>
         </div>
         <div class="bs-infra-actions mt-4">
-          <button type="button" class="bs-button bs-button-outline" data-close-dialog>Закрыть</button>
-          <button
+          <.button type="button" variant="outline" data-close-dialog>Закрыть</.button>
+          <.button
             type="button"
-            class="bs-button bs-button-primary"
+            variant="primary"
             phx-click="reset_registration"
             phx-disable-with="Создаём…"
           >
             {if @registration_token, do: "Заменить токен", else: "Создать токен"}
-          </button>
+          </.button>
         </div>
         <.infrastructure_feedback feedback={@form_feedback[:registration]} />
       </.infrastructure_dialog>
@@ -658,16 +719,23 @@ defmodule BastionWeb.NodeLive.Show do
         description="Текущее подключение будет разорвано. Для возвращения сервера в Bastion потребуется новая регистрация."
         return_focus="node-actions"
       >
-        <button type="button" class="bs-button bs-button-danger" phx-click="revoke" data-close-dialog>Отозвать доступ</button>
+        <.button type="button" variant="danger" phx-click="revoke" data-close-dialog>Отозвать доступ</.button>
       </.infrastructure_confirmation>
 
+      <section :if={@live_action == :history} class="bs-infra-card bs-infra-section">
+        <.link class="bs-link" navigate={~p"/operations?#{%{node: @node.id}}"}>Все операции сервера</.link>
+        <.link class="bs-link block" navigate={~p"/monitoring/checks?#{%{target: @node.id}}"}>История связи</.link>
+        <.link :for={op <- @operations} class="bs-link block" navigate={~p"/operations/#{op.id}"}>{Fleet.time(
+          op.inserted_at
+        )} · {operation_label(op.action)} · {operation_status(op.status)}</.link>
+      </section>
       <.infrastructure_dialog
         id="node-operations"
         title="Операции сервера"
         variant="sheet"
         return_focus="node-operations-open"
       >
-        <.link navigate={~p"/operations"} class="bs-link text-sm font-medium">Открыть журнал</.link>
+        <.link navigate={~p"/operations?#{%{node: @node.id}}"} class="bs-link text-sm font-medium">Открыть журнал</.link>
         <p :if={@operations == []} class="bs-infra-empty">Операций пока нет.</p>
         <div :for={operation <- Enum.take(@operations, 10)} class="bs-sheet-section">
           <p class="font-semibold">
@@ -689,6 +757,12 @@ defmodule BastionWeb.NodeLive.Show do
     </Layouts.app>
     """
   end
+
+  defp section_path(id, :show), do: ~p"/nodes/#{id}"
+  defp section_path(id, :placements), do: ~p"/nodes/#{id}/placements"
+  defp section_path(id, :metrics), do: ~p"/nodes/#{id}/metrics"
+  defp section_path(id, :history), do: ~p"/nodes/#{id}/history"
+  defp section_path(id, :settings), do: ~p"/nodes/#{id}/settings"
 
   defp operation_label("provision_node"), do: "Установка Node"
   defp operation_label("node_maintenance"), do: "Режим обслуживания"

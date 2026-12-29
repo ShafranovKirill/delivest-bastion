@@ -91,13 +91,15 @@ defmodule Bastion.Telegram do
   # accepted the message, so keep transport retries and redirects disabled here.
   def deliver_message(nil, _text), do: {:error, :not_configured}
 
-  def deliver_message(chat_id, text) do
+  def deliver_message(chat_id, text), do: deliver_message(chat_id, text, %{})
+
+  def deliver_message(chat_id, text, extra) do
     case token() do
       nil ->
         {:error, :not_configured}
 
       token ->
-        params = %{chat_id: chat_id, text: text}
+        params = Map.merge(extra, %{chat_id: chat_id, text: text})
 
         options =
           (body(params) ++ @retry)
@@ -108,6 +110,10 @@ defmodule Bastion.Telegram do
           {:ok, %{status: 200, body: %{"ok" => true, "result" => %{"message_id" => message_id}}}}
           when is_integer(message_id) ->
             {:ok, message_id}
+
+          {:ok, %{status: 429, body: %{"parameters" => %{"retry_after" => seconds}}}}
+          when is_integer(seconds) and map_size(extra) > 0 ->
+            {:error, {:rate_limit, seconds}}
 
           {:ok, %{status: status, body: %{"ok" => false}}}
           when status in [200, 400, 401, 403, 404, 429] ->

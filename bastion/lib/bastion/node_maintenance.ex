@@ -23,7 +23,12 @@ defmodule Bastion.NodeMaintenance do
             result: %{"maintenance" => enabled}
           })
 
-          node |> Ecto.Changeset.change(maintenance: enabled) |> Repo.update!()
+          until = if enabled, do: DateTime.add(now, 30, :minute)
+          Bastion.Checks.Probe.schedule("node", node.id, until || now)
+
+          node
+          |> Ecto.Changeset.change(maintenance: enabled, silenced_until: until)
+          |> Repo.update!()
         end
       end)
 

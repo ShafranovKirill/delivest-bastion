@@ -1,10 +1,16 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="ru" data-staff-ui>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="csrf-token" content={get_csrf_token()} />
-    <meta name="theme-color" content="#48010c" />
+    <link
+      rel="preload"
+      href={~p"/fonts/InterVariable.woff2"}
+      as="font"
+      type="font/woff2"
+      crossorigin="anonymous"
+    />
     <meta name="apple-mobile-web-app-title" content="Бастион" />
     <%!-- Plain paths: phx.digest renames these files and Plug.Static only serves the exact names --%>
     <link rel="icon" href="/favicon.ico" sizes="48x48" />

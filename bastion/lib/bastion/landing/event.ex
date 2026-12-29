@@ -7,6 +7,9 @@ defmodule Bastion.Landing.Event do
     field :session_id, :string
     field :event, :string
     field :path, :string
+    field :source, :string
+    field :link_id, :integer
+    field :snapshot, :map
     field :attribution, :map, default: %{}
     timestamps(type: :utc_datetime, updated_at: false)
   end
@@ -14,6 +17,15 @@ defmodule Bastion.Landing.Event do
   def changeset(e, attrs),
     do:
       e
-      |> cast(attrs, [:event_id, :session_id, :event, :path, :attribution])
+      |> cast(attrs, [
+        :event_id,
+        :session_id,
+        :event,
+        :path,
+        :attribution,
+        :source,
+        :link_id,
+        :snapshot
+      ])
       |> validate_required([:event_id, :session_id, :event])
 end

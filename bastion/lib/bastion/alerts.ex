@@ -174,6 +174,13 @@ defmodule Bastion.Alerts do
     end
   end
 
+  def deliver_incident(chat, text, original) do
+    params =
+      reply_to(%{link_preview_options: %{is_disabled: true}}, %Thread{message_id: original || 0})
+
+    Telegram.deliver_message(chat, text, params)
+  end
+
   defp reply_to(params, %Thread{message_id: message_id}) when message_id > 0,
     do:
       Map.put(params, :reply_parameters, %{

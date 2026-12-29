@@ -13,7 +13,6 @@ config :bastion,
   managed_catalog_fetch: false,
   rollout_verify_ms: 10,
   login_failure_delay_ms: 0,
-  down_confirm_seconds: 0,
   req_options: [plug: {Req.Test, Bastion.Http}],
   storage: [url: "http://s3.test", bucket: "backups", access_key: "key", secret_key: "secret"]
 

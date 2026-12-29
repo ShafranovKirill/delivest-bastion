@@ -43,8 +43,8 @@ defmodule Bastion.Landing.Yandex do
 
   defp config_key(s),
     do:
-      {s.yandex_token, s.metrika_counter_id, s.direct_login, s.direct_campaign_ids,
-       s.metrika_enabled}
+      {s.yandex_token, s.metrika_counter_id, s.direct_login, s.direct_currency,
+       s.direct_campaign_ids, s.metrika_enabled}
 
   def fetch(%Settings{yandex_token: token} = s) when is_binary(token) and token != "" do
     to = DateTime.utc_now() |> DateTime.add(3 * 3600) |> DateTime.to_date()
@@ -52,7 +52,15 @@ defmodule Bastion.Landing.Yandex do
 
     with {:ok, visits} <- metrika(s, token, from, to),
          {:ok, direct} <- direct(s, token, from, to) do
-      {:ok, Map.merge(direct, %{metrika_visits: visits, sync_from: from, sync_to: to})}
+      {ids, direct} = Map.pop!(direct, :campaigns)
+      paid = if ids != [], do: Landing.attributed_lead_count(from, to, Enum.uniq(ids))
+
+      {:ok,
+       Map.merge(Map.put(direct, :sync_paid_leads, paid), %{
+         metrika_visits: visits,
+         sync_from: from,
+         sync_to: to
+       })}
     end
   end
 
@@ -194,27 +202,38 @@ defmodule Bastion.Landing.Yandex do
         rows
         |> Enum.drop(index + 1)
         |> Enum.reject(&(String.starts_with?(&1, "Total") or String.starts_with?(&1, "Итого")))
-        |> Enum.reduce_while({:ok, %{direct_spend_micros: 0, direct_clicks: 0}}, fn row,
-                                                                                    {:ok, sums} ->
-          case String.split(row, "\t") do
-            [_id, clicks, cost] ->
-              case {Integer.parse(clicks), Integer.parse(cost)} do
-                {{clicks, ""}, {cost, ""}} when clicks >= 0 and cost >= 0 ->
-                  {:cont,
-                   {:ok,
-                    %{
-                      direct_spend_micros: sums.direct_spend_micros + cost,
-                      direct_clicks: sums.direct_clicks + clicks
-                    }}}
+        |> Enum.reduce_while(
+          {:ok, %{direct_spend_micros: 0, direct_clicks: 0, campaigns: []}},
+          fn row, {:ok, sums} ->
+            case String.split(row, "\t") do
+              [id, clicks, cost] ->
+                case {Integer.parse(id), Integer.parse(clicks), Integer.parse(cost)} do
+                  {{id, ""}, {clicks, ""}, {cost, ""}}
+                  when id > 0 and clicks >= 0 and cost >= 0 ->
+                    {:cont,
+                     {:ok,
+                      %{
+                        direct_spend_micros: sums.direct_spend_micros + cost,
+                        direct_clicks: sums.direct_clicks + clicks,
+                        campaigns: [id | sums.campaigns]
+                      }}}
 
-                _ ->
-                  {:halt, {:error, :invalid_direct_report}}
-              end
+                  _ ->
+                    {:halt, {:error, :invalid_direct_report}}
+                end
 
-            _ ->
-              {:halt, {:error, :invalid_direct_report}}
+              _ ->
+                {:halt, {:error, :invalid_direct_report}}
+            end
           end
-        end)
+        )
+        |> case do
+          {:ok, %{campaigns: []} = empty} ->
+            {:ok, %{empty | direct_spend_micros: nil, direct_clicks: nil}}
+
+          result ->
+            result
+        end
     end
   end
 

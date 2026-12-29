@@ -59,11 +59,11 @@ defmodule BastionWeb.Shared.InfrastructureComponents do
   def infrastructure_menu(assigns) do
     ~H"""
     <div class="bs-row-menu">
-      <button
+      <.button
         id={@id}
         phx-mounted={JS.ignore_attributes("aria-expanded")}
         type="button"
-        class="bs-icon-button bs-button-outline"
+        variant="icon"
         data-row-menu
         data-infrastructure-menu
         data-widgets-url={~p"/assets/js/widgets.js"}
@@ -72,7 +72,7 @@ defmodule BastionWeb.Shared.InfrastructureComponents do
         aria-label={@label}
       >
         <.icon name="ellipsis" class="size-4" />
-      </button>
+      </.button>
       <div
         id={"#{@id}-items"}
         phx-mounted={JS.ignore_attributes("hidden")}
@@ -102,9 +102,9 @@ defmodule BastionWeb.Shared.InfrastructureComponents do
       variant="alert"
     >
       <div class="bs-infra-actions mt-5">
-        <button type="button" class="bs-button bs-button-outline" data-close-dialog autofocus>
+        <.button type="button" variant="outline" data-close-dialog autofocus>
           Отмена
-        </button>
+        </.button>
         {render_slot(@inner_block)}
       </div>
     </.infrastructure_dialog>
@@ -130,12 +130,12 @@ defmodule BastionWeb.Shared.InfrastructureComponents do
       </div>
       <Shell.connection_note />
       <div class="bs-infra-actions mt-5">
-        <button type="button" class="bs-button bs-button-outline" data-close-dialog autofocus>
+        <.button type="button" variant="outline" data-close-dialog autofocus>
           Отмена
-        </button>
-        <button type="button" class="bs-button bs-button-primary" data-accept-action>
+        </.button>
+        <.button type="button" variant="primary" data-accept-action>
           Подтвердить
-        </button>
+        </.button>
       </div>
     </dialog>
     """
@@ -166,6 +166,19 @@ defmodule BastionWeb.Shared.InfrastructureComponents do
     >
       {elem(@feedback, 1)}
     </p>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  slot :inner_block, required: true
+
+  def section(assigns) do
+    ~H"""
+    <section class="bs-infra-card bs-settings" aria-labelledby={@id}>
+      <h2 class="font-semibold" id={@id}>{@title}</h2>
+      {render_slot(@inner_block)}
+    </section>
     """
   end
 end

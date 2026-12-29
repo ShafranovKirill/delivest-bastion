@@ -1,0 +1,127 @@
+/* Delivest server 711005fe53a45a8bc8f822776819ea70582a414f, docs/shell/import.py */
+/* Inter 4.2 (SIL OFL 1.1); self-hosted to include Cyrillic on every staff client. */
+@font-face {
+  font-family: Inter;
+  src: url("/fonts/InterVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* Staff palette from the approved visual contract. Public routes retain app_base.css. */
+html[data-staff-ui] {
+  color-scheme: light;
+  --staff-page: #f7f7f8;
+  --staff-surface: #fff;
+  --staff-text: #232329;
+  --staff-help: #65656e;
+  --staff-line: #dedee3;
+  --staff-line-hover: #eeeef1;
+  --staff-action: #484848;
+  --staff-action-text: #fff;
+  --staff-action-hover: #484848;
+  --staff-accent-surface: #eee;
+  --staff-focus: #484848;
+  --staff-success-text: #205334;
+  --staff-success-bg: #e6f6ec;
+  --staff-success-line: #c2e5cf;
+  --staff-warning-text: #694712;
+  --staff-warning-bg: #fcf3dd;
+  --staff-warning-line: #eedeb5;
+  --staff-error-text: #a12c3c;
+  --staff-error-bg: #fff0f2;
+  --staff-error-line: #efcbd3;
+  --staff-danger: #a12c3c;
+  --staff-danger-hover: #7e1f30;
+  --staff-danger-text: #fff;
+  --staff-overlay: rgb(18 18 22 / 48%);
+  --staff-shadow: 0 .5rem 1.5rem rgb(18 18 22 / 10%);
+  --staff-radius-surface: 12px;
+  --staff-radius-control: 8px;
+  --staff-control-height: 2.55rem;
+  --staff-control-compact-height: 2.15rem;
+  --staff-control-touch-height: 2.75rem;
+
+  /* Shared aliases used by server components and Base UI portals. */
+  --staff-background: var(--staff-page);
+  --staff-foreground: var(--staff-text);
+  --staff-card: var(--staff-surface);
+  --staff-popover: var(--staff-surface);
+  --staff-muted-bg: var(--staff-page);
+  --staff-muted-fg: var(--staff-help);
+  --staff-accent: var(--staff-accent-surface);
+  --staff-border: var(--staff-line);
+  --staff-input: var(--staff-line);
+  --staff-primary: var(--staff-action);
+  --staff-primary-fg: var(--staff-action-text);
+  --staff-destructive: var(--staff-danger);
+  --staff-ring: var(--staff-focus);
+  --staff-radius: var(--staff-radius-surface);
+  --staff-popover-color: var(--staff-surface);
+  --staff-sidebar-surface: var(--staff-surface);
+  --staff-panel-surface: var(--staff-surface);
+  --staff-workspace-surface: var(--staff-page);
+
+  --color-base-100: var(--staff-surface);
+  --color-base-200: var(--staff-page);
+  --color-base-300: var(--staff-line);
+  --color-base-content: var(--staff-text);
+  --color-primary: var(--staff-action);
+  --color-primary-content: var(--staff-action-text);
+  --color-accent: var(--staff-accent-surface);
+  --color-accent-content: var(--staff-text);
+  --color-neutral: var(--staff-accent-surface);
+  --color-neutral-content: var(--staff-text);
+  --color-success: var(--staff-success-text);
+  --color-success-content: var(--staff-success-bg);
+  --color-warning: var(--staff-warning-text);
+  --color-warning-content: var(--staff-warning-bg);
+  --color-error: var(--staff-error-text);
+  --color-error-content: var(--staff-error-bg);
+  --radius-selector: var(--staff-radius-control);
+  --radius-field: var(--staff-radius-control);
+  --radius-box: var(--staff-radius-surface);
+
+  --pilot-background: var(--staff-surface);
+  --pilot-foreground: var(--staff-text);
+  --pilot-input: var(--staff-line);
+  --pilot-ring: var(--staff-focus);
+  --pilot-border: var(--staff-line);
+  --pilot-popover: var(--staff-surface);
+  --pilot-muted: var(--staff-help);
+  --pilot-accent: var(--staff-accent-surface);
+  background: var(--staff-page);
+  color: var(--staff-text);
+  font-family: Inter, "Segoe UI", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+html[data-staff-ui][data-theme="dark"] {
+  color-scheme: dark;
+  --staff-page: #18181c;
+  --staff-surface: #232327;
+  --staff-text: #f5f4f4;
+  --staff-help: #b6b4bd;
+  --staff-line: #404047;
+  --staff-line-hover: #343439;
+  --staff-action: #484848;
+  --staff-action-text: #fff;
+  --staff-action-hover: #ddd;
+  --staff-accent-surface: #383838;
+  --staff-focus: #bbb;
+  --staff-success-text: #b4ecc5;
+  --staff-success-bg: #243c2f;
+  --staff-success-line: #395840;
+  --staff-warning-text: #f5dc9e;
+  --staff-warning-bg: #3c3425;
+  --staff-warning-line: #645536;
+  --staff-error-text: #ff969d;
+  --staff-error-bg: #40272c;
+  --staff-error-line: #67404b;
+  --staff-danger: #9a3244;
+  --staff-danger-hover: #ac3e53;
+  --staff-danger-text: #fff;
+  --staff-overlay: rgb(0 0 0 / 62%);
+  --staff-shadow: 0 .5rem 1.5rem rgb(0 0 0 / 24%);
+}

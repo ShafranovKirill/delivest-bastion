@@ -43,10 +43,8 @@ defmodule BastionWeb.InstanceLive.CreateWizard do
             label="Название франшизы"
             placeholder="Пицца Маркет"
             required
+            hint="Так франшиза будет называться в списках и журнале Bastion."
           />
-          <p class="text-sm bs-infra-muted">
-            Так франшиза будет называться в списках и журнале Bastion.
-          </p>
         </div>
 
         <div :if={@step == 2} class="space-y-2">
@@ -146,25 +144,26 @@ defmodule BastionWeb.InstanceLive.CreateWizard do
           {@error}
         </p>
         <div class="bs-infra-actions bs-infra-divider">
-          <button
+          <.button
             type="button"
             id="managed-create-cancel"
-            class="bs-button bs-button-outline mr-auto"
+            variant="outline"
+            class="mr-auto"
             phx-click="create_cancel"
-          >Отмена</button>
-          <button
+          >Отмена</.button>
+          <.button
             :if={@step > 1}
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="create_back"
-          >Назад</button>
-          <button
+          >Назад</.button>
+          <.button
             id="managed-create-submit"
             type="submit"
-            class="bs-button bs-button-primary"
+            variant="primary"
             disabled={@step == 4 and @nodes == []}
             phx-disable-with={if @step == 5, do: "Создаём…", else: "Проверяем…"}
-          >{if @step == 5, do: "Создать франшизу", else: "Далее"}</button>
+          >{if @step == 5, do: "Создать франшизу", else: "Далее"}</.button>
         </div>
       </.form>
     </.infrastructure_dialog>
@@ -180,12 +179,12 @@ defmodule BastionWeb.InstanceLive.CreateWizard do
       request_close
     >
       <div class="bs-infra-actions mt-4">
-        <button type="button" class="bs-button bs-button-outline" phx-click="create_keep" autofocus>
+        <.button type="button" variant="outline" phx-click="create_keep" autofocus>
           Продолжить
-        </button>
-        <button type="button" class="bs-button bs-button-danger" phx-click="create_discard">
+        </.button>
+        <.button type="button" variant="danger" phx-click="create_discard">
           Удалить черновик
-        </button>
+        </.button>
       </div>
     </.infrastructure_dialog>
     """

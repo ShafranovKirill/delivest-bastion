@@ -8,11 +8,16 @@ defmodule BastionWeb.NodeChannel do
   def join("node:" <> node_id, %{"protocol_version" => 1} = params, socket) do
     if node_id == socket.assigns.node_id and authorized?(socket) do
       send(self(), :after_join)
-      mobile? = "mobile_registry_v1" in Map.get(params, "capabilities", [])
+
+      caps =
+        Enum.filter(~w(mobile_registry_v1 ping_v1), &(&1 in List.wrap(params["capabilities"])))
+
+      mobile? = "mobile_registry_v1" in caps
+      Bastion.Checks.Ping.attach(node_id, socket.assigns.credential_revision, "ping_v1" in caps)
 
       {:ok,
        %{
-         capabilities: if(mobile?, do: ["mobile_registry_v1"], else: []),
+         capabilities: caps,
          mobile_registry_generations:
            if(mobile?, do: MobileRegistry.generations_for_node(node_id), else: %{})
        }, Phoenix.Socket.assign(socket, :mobile_registry?, mobile?)}
@@ -24,6 +29,15 @@ defmodule BastionWeb.NodeChannel do
   def join(_, _, _), do: {:error, %{reason: "unsupported_protocol"}}
 
   @impl true
+  def handle_info({:probe, caller, id}, socket) do
+    if authorized?(socket) do
+      push(socket, "ping", %{request_id: id})
+      {:noreply, Phoenix.Socket.assign(socket, :probe, {caller, id})}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_info(:after_join, socket) do
     if authorized?(socket) do
       Nodes.subscribe_commands(socket.assigns.node_id)
@@ -55,6 +69,15 @@ defmodule BastionWeb.NodeChannel do
   end
 
   @impl true
+  def handle_in("pong", %{"request_id" => id}, socket) do
+    with {caller, ^id} <- socket.assigns[:probe], :ok <- authorize(socket) do
+      send(caller, {:pong, self(), id})
+      {:noreply, Phoenix.Socket.assign(socket, :probe, nil)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
   def handle_in("heartbeat", payload, socket) do
     with :ok <- authorize(socket),
          :ok <- Nodes.record_heartbeat(socket.assigns.node_id, payload) do

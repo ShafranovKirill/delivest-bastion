@@ -2,25 +2,19 @@ defmodule BastionWeb.LandingLive do
   use BastionWeb, :live_view
 
   alias Bastion.Landing
-  alias Bastion.Landing.{LeadNotification, Settings, Yandex}
-
-  import BastionWeb.Shared.InfrastructureComponents,
-    only: [infrastructure_dialog: 1, infrastructure_feedback: 1]
+  alias Bastion.Landing.{Settings, Yandex, Reports, Source}
+  alias BastionWeb.Shared.Page
 
   import BastionWeb.Shared.Status, only: [status_badge: 1]
 
-  @tabs [{"overview", "Обзор"}, {"leads", "Заявки"}, {"settings", "Настройки"}]
-  @periods [{"today", "Сегодня"}, {"7", "7 дней"}, {"30", "30 дней"}]
-  @statuses ~w(new contacted qualified closed)
-  @attribution [
-    {"utm_source", "Источник"},
-    {"utm_medium", "Канал"},
-    {"utm_campaign", "Кампания"},
-    {"utm_content", "Содержание"},
-    {"utm_term", "Ключевое слово"},
-    {"yclid", "Yandex Click ID"},
-    {"referrer", "Реферер"}
+  @tabs [
+    {"overview", "Обзор"},
+    {"sources", "Источники"},
+    {"visits", "Визиты"},
+    {"advertising", "Реклама"},
+    {"settings", "Настройки"}
   ]
+  @periods [{"today", "Сегодня"}, {"7", "7 дней"}, {"30", "30 дней"}]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -30,26 +24,45 @@ defmodule BastionWeb.LandingLive do
      assign(socket,
        page_title: "Лендинг",
        tabs: @tabs,
-       periods: @periods,
-       attribution_fields: @attribution,
-       statuses: Enum.map(@statuses, &{status_label(&1), &1}),
        refreshing: false,
        form: nil
      )}
   end
 
   @impl true
+  def handle_params(%{"tab" => "leads"} = params, _, socket) do
+    {:noreply, push_navigate(socket, to: BastionWeb.LeadLive.legacy(params), replace: true)}
+  end
+
+  def handle_params(%{"tab" => "settings"} = params, _, socket) do
+    {:noreply, push_patch(socket, to: landing_path("settings", period(params)), replace: true)}
+  end
+
   def handle_params(params, _uri, socket) do
-    tab = if params["tab"] in ~w(leads settings), do: params["tab"], else: "overview"
-    period = if params["period"] in ~w(today 7 30), do: params["period"], else: "7"
+    tab =
+      if socket.assigns.live_action == :index,
+        do: "overview",
+        else: to_string(socket.assigns.live_action)
+
+    period = period(params)
 
     {:noreply,
      socket
-     |> assign(tab: tab, period: period, lead_id: params["lead"], lead_feedback: nil)
+     |> assign(
+       tab: tab,
+       period: period,
+       page: Page.params(params),
+       base: landing_path(tab, period)
+     )
      |> load()}
   end
 
   @impl true
+  def handle_event(event, params, socket) when event in ["filter", "resize"] do
+    {:noreply,
+     push_patch(socket, to: Page.change(socket.assigns.base, socket.assigns.page, event, params))}
+  end
+
   def handle_event("edit_settings", %{"settings" => params}, socket) do
     {:noreply, settings_form(socket, settings_changeset(socket, params), params)}
   end
@@ -69,27 +82,6 @@ defmodule BastionWeb.LandingLive do
     end
   end
 
-  def handle_event("close_lead", _, socket) do
-    {:noreply,
-     push_patch(socket, to: landing_path("leads", socket.assigns.period), replace: true)}
-  end
-
-  def handle_event("status", %{"status" => status}, socket) do
-    result =
-      case socket.assigns.lead do
-        %{id: id} -> Landing.update_lead_status(id, status)
-        nil -> {:error, :not_found}
-      end
-
-    {kind, message} =
-      case result do
-        {:ok, _} -> {:info, "Статус заявки обновлён"}
-        _ -> {:error, "Не удалось изменить статус"}
-      end
-
-    {:noreply, socket |> assign(lead_feedback: {kind, message}) |> load()}
-  end
-
   def handle_event("refresh", _, %{assigns: %{refreshing: true}} = socket),
     do: {:noreply, socket}
 
@@ -102,7 +94,7 @@ defmodule BastionWeb.LandingLive do
 
   @impl true
   def handle_info(:refresh_landing, socket),
-    do: {:noreply, if(socket.assigns.tab in ~w(overview leads), do: load(socket), else: socket)}
+    do: {:noreply, if(socket.assigns.tab in ~w(overview), do: load(socket), else: socket)}
 
   @impl true
   def handle_async(:yandex_refresh, result, socket) do
@@ -133,41 +125,25 @@ defmodule BastionWeb.LandingLive do
     end
   end
 
-  defp load(%{assigns: %{tab: "leads", lead_id: lead_id, period: period}} = socket) do
-    lead = Landing.get_lead(lead_id)
+  defp load(%{assigns: %{tab: "overview", period: period}} = socket),
+    do: assign(socket, settings: Landing.settings(), summary: Landing.summary(period))
 
-    assign(socket,
-      leads: Landing.list_leads(period),
-      lead: lead,
-      deliveries: if(lead, do: LeadNotification.deliveries(lead.id), else: [])
-    )
+  defp load(%{assigns: %{tab: "sources", period: period, page: page}} = socket) do
+    result = Page.select(Reports.sources(period), page, &{&1.source, &1.source})
+    assign(socket, settings: Landing.settings(), result: result)
   end
 
-  defp load(%{assigns: %{period: period}} = socket) do
+  defp load(%{assigns: %{tab: "visits", period: period, page: page}} = socket) do
+    settings = Landing.settings()
+    result = if settings.tracking_enabled, do: Page.query(Reports.visits(period, page), page)
+    assign(socket, settings: settings, result: result)
+  end
+
+  defp load(%{assigns: %{tab: "advertising"}} = socket) do
     settings = Landing.settings()
 
-    attributed_leads =
-      if settings.sync_from && settings.sync_to do
-        Landing.attributed_lead_count(
-          settings.sync_from,
-          settings.sync_to,
-          settings.direct_campaign_ids
-        )
-      end
-
-    assign(socket,
-      settings: settings,
-      summary: Landing.summary(period),
-      attributed_leads: attributed_leads
-    )
+    assign(socket, settings: settings)
   end
-
-  defp delivery_label("pending"), do: "Ожидает отправки"
-  defp delivery_label("sending"), do: "Отправляется"
-  defp delivery_label("delivered"), do: "Доставлено"
-  defp delivery_label("failed"), do: "Не отправлено"
-  defp delivery_label("unknown"), do: "Требуется сверка с чатом"
-  defp delivery_label("cancelled"), do: "Отправка отменена"
 
   defp settings_changeset(socket, params) do
     Settings.changeset(
@@ -192,12 +168,19 @@ defmodule BastionWeb.LandingLive do
     assign(socket, form: form, campaigns: campaigns, chats: chats)
   end
 
-  defp landing_path(tab, period, lead_id \\ nil) do
-    params = if tab == "overview", do: %{}, else: %{tab: tab}
-    params = if period == "7", do: params, else: Map.put(params, :period, period)
-    params = if lead_id, do: Map.put(params, :lead, lead_id), else: params
-    ~p"/landing?#{params}"
+  defp period(%{"period" => p}) when p in ~w(today 7 30), do: p
+  defp period(_), do: "7"
+
+  defp landing_path(tab, period) do
+    path = if tab == "overview", do: "/landing", else: "/landing/" <> tab
+    if period == "7" and tab != "links", do: path, else: path <> "?period=" <> period
   end
+
+  defp leads(period, filters),
+    do: "/leads?" <> URI.encode_query(Map.put(filters, :period, period))
+
+  defp measured(true, n), do: n
+  defp measured(false, _), do: "—"
 
   defp normalize_settings(params) do
     params
@@ -222,26 +205,9 @@ defmodule BastionWeb.LandingLive do
   defp strings(value) when is_list(value), do: value
   defp strings(_), do: []
 
-  defp status_label("new"), do: "Новая"
-  defp status_label("contacted"), do: "Связались"
-  defp status_label("qualified"), do: "Подходит"
-  defp status_label("closed"), do: "Закрыта"
-
-  defp intent_label("pricing"), do: "Расчёт подключения"
-  defp intent_label("demo"), do: "Демонстрация"
-  defp intent_label(_), do: "Обращение"
-
-  defp status_tone("new"), do: :info
-  defp status_tone("contacted"), do: :warning
-  defp status_tone("qualified"), do: :success
-  defp status_tone(_), do: :muted
-
   defp local_time(time),
     do: Calendar.strftime(DateTime.add(time, 3 * 3600), "%d.%m.%Y %H:%M") <> " МСК"
 
-  defp conversion(%{sessions: 0}), do: "Нет данных"
-  defp conversion(s), do: decimal(100 * s.converted_sessions / s.sessions) <> " %"
-  defp decimal(value), do: :erlang.float_to_binary(value, decimals: 1)
   defp money(value), do: :erlang.float_to_binary(value, decimals: 2)
 
   defp spend(nil), do: "Нет данных"
@@ -257,43 +223,104 @@ defmodule BastionWeb.LandingLive do
     <Layouts.app
       flash={@flash}
       current_admin={@current_admin}
-      page_title={@page_title}
+      page_title={elem(List.keyfind(@tabs, @tab, 0), 1)}
+      group_title={@page_title}
       current_path="/landing"
     >
+      <:navigation :let={location}>
+        <.landing_navigation tab={@tab} period={@period} location={location} />
+      </:navigation>
       <div class="bs-infra-page">
-        <nav class="bs-page-tabs" aria-label="Разделы лендинга">
-          <.link
-            :for={{tab, label} <- @tabs}
-            id={"landing-tab-#{tab}"}
-            patch={landing_path(tab, @period)}
-            aria-current={@tab == tab && "page"}
-          >{label}</.link>
-        </nav>
-
+        <div :if={@tab in ~w(overview sources visits)} class="grid gap-2">
+          <.period_links path={fn p -> landing_path(@tab, p) end} period={@period} />
+          <p class="bs-infra-muted text-sm">
+            Время московское (МСК). Новый визит после 30 минут бездействия.
+          </p>
+          <p :if={!@settings.tracking_enabled}>Счётчик выключен. Измерения недоступны.</p>
+        </div>
         <section :if={@tab == "overview"} id="landing-overview" class="bs-infra-page">
-          <.period_links tab={@tab} period={@period} periods={@periods} />
-
           <dl class="bs-landing-metrics">
-            <.metric label="Просмотры" value={@summary.views} />
-            <.metric label="Визиты" value={@summary.sessions} />
-            <.metric label="Заявки" value={@summary.leads} />
-            <.metric label="Конверсия в заявку" value={conversion(@summary)} />
+            <.metric
+              label="Просмотры"
+              value={measured(@settings.tracking_enabled, @summary.views)}
+            />
+            <.metric
+              label="Визиты"
+              value={measured(@settings.tracking_enabled, @summary.sessions)}
+            />
+            <.metric label="Заявки" value={@summary.leads} to={leads(@period, %{})} />
+            <.metric
+              label="Конверсия визитов"
+              value={measured(@settings.tracking_enabled, @summary.conversion)}
+            />
           </dl>
-
-          <section class="bs-infra-card bs-infra-section space-y-2">
-            <h2 class="font-semibold">Источники просмотров</h2>
-            <p :if={@summary.sources == []} class="bs-infra-muted text-sm">
-              За выбранный период просмотров нет.
-            </p>
-            <dl :if={@summary.sources != []} class="bs-infra-facts">
-              <div :for={{source, count} <- @summary.sources}>
-                <dt>{if source == "direct", do: "Прямой", else: source}</dt>
-                <dd>{count}</dd>
+          <section :if={@settings.tracking_enabled} class="bs-infra-card bs-infra-section grid gap-3">
+            <h2>Динамика трафика по дням</h2>
+            <p :if={@summary.days == []}>За выбранный период просмотров нет.</p>
+            <dl class="grid gap-2">
+              <div
+                :for={{date, views, visits} <- @summary.days}
+                class="flex flex-wrap justify-between gap-2 tabular-nums"
+              >
+                <dt>{Calendar.strftime(date, "%d.%m")}</dt><dd>
+                  Просмотры · {views}Визиты · {visits}
+                </dd>
               </div>
             </dl>
-            <p class="bs-infra-muted text-xs">Новый визит после 30 минут бездействия.</p>
+            <.link class="bs-link" patch={landing_path("sources", @period)}>Все источники</.link>
           </section>
+        </section>
 
+        <section :if={@tab in ~w(sources visits) && @result} class="bs-infra-card">
+          <.data_table
+            id={"landing-#{@tab}"}
+            base={@base}
+            result={@result}
+            chronological={@tab == "visits"}
+            empty="Нет данных за выбранный период"
+          >
+            <:heading>
+              <th :if={@tab == "visits"}>Начало в периоде</th><th>Источник</th>
+              <th class="text-right">Просмотры</th><th :if={@tab == "sources"} class="text-right">
+                Визиты
+              </th>
+              <th class="text-right">Заявки</th><th :if={@tab == "sources"} class="text-right">
+                Конверсия
+              </th>
+            </:heading>
+            <:row :let={items}>
+              <tr :for={row <- items} class="tabular-nums">
+                <td :if={@tab == "visits"} data-label="Начало">
+                  {local_time(row.time)} · №{row.id}
+                </td>
+                <td class="break-all">
+                  {if @tab == "sources", do: row.source, else: Source.label(row)}
+                </td>
+                <td data-label="Просмотры" class="text-right">
+                  {measured(@settings.tracking_enabled, row.views)}
+                </td>
+                <td :if={@tab == "sources"} data-label="Визиты" class="text-right">
+                  {measured(@settings.tracking_enabled, row.sessions)}
+                </td>
+                <td data-label="Заявки" class="text-right">
+                  <.link
+                    class="bs-link underline"
+                    navigate={
+                      leads(
+                        @period,
+                        if(@tab == "sources", do: %{source: row.source}, else: %{visit: row.id})
+                      )
+                    }
+                  >{row.leads}</.link>
+                </td>
+                <td :if={@tab == "sources"} data-label="Конверсия" class="text-right">
+                  {measured(@settings.tracking_enabled, row.conversion)}
+                </td>
+              </tr>
+            </:row>
+          </.data_table>
+        </section>
+        <section :if={@tab == "advertising"} id="landing-advertising">
           <section class="bs-infra-card bs-infra-section space-y-3" aria-busy={to_string(@refreshing)}>
             <div class="bs-infra-toolbar">
               <h2 class="font-semibold">Яндекс Метрика и Директ</h2>
@@ -323,7 +350,7 @@ defmodule BastionWeb.LandingLive do
               </div>
               <div>
                 <dt>Цена заявки из Директа</dt><dd>
-                  {cost_per_lead(@settings.direct_spend_micros, @attributed_leads)}
+                  {cost_per_lead(@settings.direct_spend_micros, @settings.sync_paid_leads)}
                 </dd>
               </div>
               <div :if={@settings.direct_clicks}>
@@ -331,126 +358,13 @@ defmodule BastionWeb.LandingLive do
               </div>
             </dl>
             <p :if={@settings.sync_from && @settings.sync_to} class="bs-infra-muted text-xs">
-              Данные за {@settings.sync_from} – {@settings.sync_to} по Москве. Расход в валюте кабинета без НДС.
+              Данные за {@settings.sync_from} – {@settings.sync_to} по Москве. Расход без НДС. Валюта кабинета · {@settings.direct_currency ||
+                "не указана"}.
             </p>
             <p :if={@settings.direct_campaign_ids != []} class="bs-infra-muted text-xs">
               Для расчёта цены заявки используйте utm_source=yandex, utm_medium=cpc и utm_campaign=ID кампании.
             </p>
           </section>
-        </section>
-
-        <section :if={@tab == "leads"} id="landing-leads" class="bs-infra-page">
-          <.period_links tab={@tab} period={@period} periods={@periods} />
-
-          <div class="bs-infra-card">
-            <p :if={@leads == []} class="bs-infra-section bs-infra-muted" role="status">
-              За выбранный период заявок нет.
-            </p>
-            <table
-              :if={@leads != []}
-              class="bs-infra-table bs-record-table"
-              data-slot="table"
-              aria-label="Заявки лендинга"
-            >
-              <thead>
-                <tr>
-                  <th scope="col">Заявитель</th>
-                  <th scope="col">Статус</th>
-                  <th scope="col">Дата</th>
-                  <th scope="col">Запрос</th>
-                  <th scope="col">Источник</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :for={lead <- @leads} id={"landing-lead-#{lead.id}"}>
-                  <td>
-                    <.link
-                      id={"lead-open-#{lead.id}"}
-                      patch={landing_path(@tab, @period, lead.id)}
-                      class="bs-link font-medium hover:underline"
-                    >
-                      {lead.name || "Без имени"}
-                    </.link>
-                  </td>
-                  <td class="bs-record-status">
-                    <.status_badge label={status_label(lead.status)} tone={status_tone(lead.status)} />
-                  </td>
-                  <td data-label="Дата">{local_time(lead.inserted_at)}</td>
-                  <td data-label="Запрос">{intent_label(lead.intent)}</td>
-                  <td data-label="Источник">{source_label(lead.attribution)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <.infrastructure_dialog
-            :if={@lead_id}
-            id={"landing-lead-sheet-#{@lead_id}"}
-            title={if @lead, do: @lead.name || "Заявка", else: "Заявка недоступна"}
-            return_focus={if @lead, do: "lead-open-#{@lead.id}", else: "landing-tab-leads"}
-            variant="sheet"
-            close_event="close_lead"
-          >
-            <div :if={@lead} class="bs-sheet-section">
-              <dl class="bs-infra-facts">
-                <div>
-                  <dt>Контакт</dt><dd class="break-all">{@lead.contact}</dd>
-                </div>
-                <div>
-                  <dt>Дата</dt><dd>{local_time(@lead.inserted_at)}</dd>
-                </div>
-                <div class="col-span-full">
-                  <dt>Запрос</dt><dd class="break-words">{intent_label(@lead.intent)}</dd>
-                  <dd :if={@lead.intent && @lead.intent not in ~w(pricing demo)} class="break-words">
-                    {@lead.intent}
-                  </dd>
-                </div>
-                <div :if={@lead.telegram_recipients_captured} class="col-span-full">
-                  <dt>Уведомления Telegram</dt>
-                  <dd :if={@deliveries == []}>Получатели не настроены</dd>
-                  <dd :for={delivery <- @deliveries} id={"lead-delivery-#{delivery.id}"}>
-                    Чат {delivery.chat_id} · {delivery_label(delivery.state)}
-                    <span :if={delivery.telegram_message_id}>
-                      (сообщение №{delivery.telegram_message_id})
-                    </span>
-                  </dd>
-                </div>
-              </dl>
-              <.form
-                id={"lead-status-#{@lead.id}"}
-                for={%{}}
-                phx-submit="status"
-                class="bs-infra-form"
-              >
-                <.input
-                  id={"lead-status-choice-#{@lead.id}"}
-                  type="select"
-                  name="status"
-                  label="Статус"
-                  options={@statuses}
-                  value={@lead.status}
-                />
-                <.button variant="primary" type="submit" phx-disable-with="Сохранение…">Сохранить статус</.button>
-              </.form>
-              <.infrastructure_feedback feedback={@lead_feedback} />
-              <h3 class="font-semibold text-sm">Атрибуция</h3>
-              <p :if={franchise_source(@lead.attribution)} class="bs-infra-muted text-sm">
-                Источник: {franchise_source(@lead.attribution)}
-              </p>
-              <p :if={map_size(@lead.attribution) == 0} class="bs-infra-muted text-sm">
-                Прямой переход.
-              </p>
-              <dl class="bs-infra-facts">
-                <div
-                  :for={{key, label} <- @attribution_fields}
-                  :if={@lead.attribution[key] not in [nil, ""]}
-                >
-                  <dt>{label}</dt><dd class="break-all">{@lead.attribution[key]}</dd>
-                </div>
-              </dl>
-            </div>
-            <p :if={!@lead} class="bs-infra-muted text-sm">Заявка не найдена за выбранный период.</p>
-          </.infrastructure_dialog>
         </section>
 
         <section :if={@tab == "settings"} id="landing-settings" class="max-w-3xl">
@@ -500,6 +414,11 @@ defmodule BastionWeb.LandingLive do
               aria-labelledby="landing-direct"
             >
               <h2 id="landing-direct" class="font-semibold">Яндекс Директ</h2>
+              <.input
+                field={@form[:direct_currency]}
+                label="Валюта кабинета Директа (например, RUB)"
+                maxlength="3"
+              />
               <.input field={@form[:direct_login]} label="Логин Директа" />
               <.input
                 field={@form[:direct_campaign_ids]}
@@ -558,51 +477,53 @@ defmodule BastionWeb.LandingLive do
     """
   end
 
-  defp period_links(assigns) do
+  def period_links(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :periods,
+        if(assigns[:all], do: [{nil, "Всё время"} | @periods], else: @periods)
+      )
+
     ~H"""
     <nav aria-label="Период статистики" class="flex flex-wrap gap-2">
-      <.link
+      <.button
         :for={{period, label} <- @periods}
-        patch={landing_path(@tab, period)}
+        patch={@path.(period)}
         aria-current={period == @period && "true"}
-        class={[
-          "bs-button",
-          if(period == @period, do: "bs-button-primary", else: "bs-button-outline")
-        ]}
-      >{label}</.link>
+        variant={if period == @period, do: "primary", else: "outline"}
+      >{label}</.button>
     </nav>
     """
   end
 
   defp metric(assigns) do
+    assigns = assign_new(assigns, :to, fn -> nil end)
+
     ~H"""
     <div class="bs-infra-card bs-infra-section">
       <dt class="bs-infra-muted text-sm">{@label}</dt>
-      <dd class="mt-1 text-lg font-semibold tabular-nums">{@value}</dd>
+      <dd class="mt-1 text-lg font-semibold tabular-nums">
+        <.link :if={@to} class="bs-link underline" navigate={@to}>{@value}</.link><span :if={!@to}>{@value}</span>
+      </dd>
     </div>
     """
   end
 
-  defp source_label(attribution),
-    do: franchise_source(attribution) || attribution["utm_source"] || "Прямой"
+  def landing_navigation(assigns) do
+    assigns = assign(assigns, :tabs, @tabs)
 
-  defp franchise_source(%{
-         "utm_medium" => "referral",
-         "utm_campaign" => name,
-         "utm_content" => placement,
-         "utm_source" => site
-       })
-       when is_binary(name) and name != "" and is_binary(site) and site != "" do
-    case placement do
-      "delivest_sidebar" -> franchise_source_label(name, site, "Сайдбар")
-      "delivest_footer" -> franchise_source_label(name, site, "Подвал сайта")
-      _ -> nil
-    end
-  end
-
-  defp franchise_source(_), do: nil
-
-  defp franchise_source_label(name, site, placement) do
-    if name == site, do: "#{site} · #{placement}", else: "#{name} · #{site} · #{placement}"
+    ~H"""
+    <nav class="bs-page-tabs" aria-label="Разделы лендинга">
+      <.link
+        :for={{tab, label} <- @tabs}
+        id={if @location == :sidebar, do: "landing-tab-#{tab}", else: "landing-header-tab-#{tab}"}
+        patch={@tab != "links" && landing_path(tab, @period)}
+        navigate={@tab == "links" && landing_path(tab, @period)}
+        aria-current={@tab == tab && "page"}
+      >{label}</.link>
+      <.link navigate={landing_path("links", @period)} aria-current={@tab == "links" && "page"}>Ссылки</.link>
+    </nav>
+    """
   end
 end

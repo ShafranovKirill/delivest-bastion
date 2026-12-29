@@ -31,6 +31,27 @@ defmodule BastionWeb.SessionControllerTest do
     {recycle(conn), code}
   end
 
+  for url <- ["/leads/42", "/landing?tab=leads&lead=42"] do
+    test "lead link #{url} survives verification", %{conn: conn} do
+      denied = get(conn, unquote(url))
+      assert redirected_to(denied) == "/login"
+      {conn, code} = log_in_with_password(recycle(denied))
+
+      assert redirected_to(post(conn, "/login/code", %{"code" => %{"code" => code}})) ==
+               "/leads/42"
+    end
+  end
+
+  test "incident link survives Telegram verification once", %{conn: conn} do
+    path = "/monitoring/incidents/123"
+    denied = get(conn, path)
+    assert redirected_to(denied) == "/login"
+    {conn, code} = log_in_with_password(recycle(denied))
+    verified = post(conn, "/login/code", %{"code" => %{"code" => code}})
+    assert redirected_to(verified) == path
+    refute get_session(verified, :incident_path)
+  end
+
   test "the password alone does not log in, the code from telegram does", %{conn: conn} do
     {conn, code} = log_in_with_password(conn)
 
