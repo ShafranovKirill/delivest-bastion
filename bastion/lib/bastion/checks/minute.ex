@@ -30,12 +30,27 @@ defmodule Bastion.Checks.Minute do
         if previous && DateTime.compare(previous, minute) != :lt do
           []
         else
-          Repo.update_all(
-            from(c in __MODULE__, where: c.minute < ^minute and c.state in ["pending", "running"]),
-            set: [state: "missed", finished_at: now]
-          )
+          {_, missed} =
+            Repo.update_all(
+              from(c in __MODULE__,
+                where: c.minute < ^minute and c.state in ["pending", "running"],
+                select: c
+              ),
+              set: [state: "missed", finished_at: now]
+            )
+
+          Enum.each(missed, &Bastion.Monitoring.record/1)
 
           if previous do
+            gap = DateTime.diff(minute, previous) > 60
+
+            Bastion.Monitoring.warning(
+              "scheduler",
+              "Bastion",
+              if(gap, do: "Пропущен цикл мониторинга"),
+              now
+            )
+
             Repo.query!(
               "INSERT INTO check_cycles (minute,state) SELECT generate_series($1::timestamp + interval '1 minute', $2::timestamp - interval '1 minute', interval '1 minute'), 'missed'",
               [DateTime.to_naive(previous), DateTime.to_naive(minute)]

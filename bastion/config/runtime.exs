@@ -10,6 +10,10 @@ fleet_number = fn name, default ->
   end
 end
 
+config :bastion,
+       :incident_chats,
+       String.split(System.get_env("INCIDENT_CHAT_IDS", ""), ",", trim: true)
+
 config :bastion, :fleet,
   metrics_seconds: fleet_number.("MANAGED_METRICS_STALE_SECONDS", 90),
   cpu_percent: fleet_number.("MANAGED_CPU_WARNING_PERCENT", 90),

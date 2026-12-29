@@ -4,25 +4,13 @@ defmodule Bastion.FleetTest do
   alias Bastion.{Fleet, Instances, NodeMaintenance, Nodes}
   alias Bastion.Nodes.Operation
 
-  test "a connected node with two confirmed outages gets one incident and keeps it in history" do
+  test "legacy projections never send or infer an incident without a current minute result" do
     {node, first, second} = fleet()
     assert "Высокая загрузка CPU" in Fleet.node_resources(node).warnings
     fail_site(first)
     fail_site(second)
-
     Fleet.reconcile()
-    Fleet.reconcile()
-
-    assert [incident] = Fleet.recent_incidents()
-    assert incident.kind == "shared_outage"
-    assert incident.node_id == node.id
-    assert incident.affected == %{first.id => first.name, second.id => second.name}
-
-    {:ok, _} = Instances.update_checks(first, checks(true), :ok)
-    Fleet.reconcile()
-    assert [closed] = Fleet.recent_incidents()
-    assert closed.id == incident.id
-    assert closed.ended_at
+    assert Fleet.recent_incidents() == []
   end
 
   test "site status is independent of heartbeat and planned stop takes precedence" do
@@ -35,8 +23,7 @@ defmodule Bastion.FleetTest do
 
     assert %{site: :ok, api: :ok, connected: false, backup: :missing} = Fleet.instance(first)
     Fleet.reconcile()
-    assert [incident] = Fleet.recent_incidents()
-    assert incident.kind == "management"
+    assert Fleet.recent_incidents() == []
 
     assert Fleet.public_state(%{first | desired_state: "stopped"}, "site") == :stopped
     assert Fleet.public_state(%{first | checked_at: nil}, "site") == :unknown

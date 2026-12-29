@@ -288,6 +288,9 @@ defmodule BastionWeb.NodeLive.Show do
           <p class="bs-infra-muted mt-2 text-xs">
             Последняя связь: {Fleet.time(@node.last_seen_at)} · Франшиз: {length(@placements)}
           </p>
+          <p :if={Bastion.Monitoring.silence(@node, DateTime.utc_now())}>
+            {Bastion.Monitoring.silence(@node, DateTime.utc_now())}
+          </p>
           <p :if={@node.maintenance} id="node-maintenance" class="mt-2 text-sm text-warning">
             Новые размещения приостановлены. Действующие установки продолжают работать.
           </p>

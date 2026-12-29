@@ -45,8 +45,8 @@ defmodule BastionWeb.OverviewLive do
 
     grouped =
       for incident <- fleet_incidents,
-          incident.kind == "shared_outage" and is_nil(incident.ended_at),
-          instance_id <- Map.keys(incident.affected),
+          is_nil(incident.ended_at),
+          instance_id <- Map.keys(incident.facts["issues"]),
           into: MapSet.new(),
           do: instance_id
 
@@ -76,6 +76,13 @@ defmodule BastionWeb.OverviewLive do
       page_title={@page_title}
       current_path="/"
     >
+      <p
+        :if={problem = Bastion.Monitoring.Outbox.problem()}
+        role="alert"
+        class="text-error font-semibold"
+      >
+        Оповещения не работают · {problem}
+      </p>
       <.franchise_list rows={@franchise_rows} />
       <.server_list nodes={@nodes} resources={@resources} />
 
@@ -95,14 +102,12 @@ defmodule BastionWeb.OverviewLive do
           class="bs-summary-row"
         >
           {Fleet.time(incident.started_at)} ·
-          <.link navigate={~p"/nodes/#{incident.node.id}"} class="bs-link">{incident.node.name}</.link>
-          · {Fleet.incident_label(incident.kind)} · {if incident.ended_at,
-            do: "Устранён",
+          <.link navigate={~p"/monitoring/incidents/#{incident.id}"} class="bs-link">{incident.facts[
+            "name"
+          ]}</.link>
+          · {incident.facts["reason"] || incident.facts["management"] || "Доступность сервисов"} · {if incident.ended_at,
+            do: "Завершён",
             else: "Активен"}
-          <span :if={map_size(incident.affected) > 0}> · {incident.affected
-          |> Map.values()
-          |> Enum.sort()
-          |> Enum.join(", ")}</span>
         </p>
         <p :for={incident <- @recent_incidents} class="bs-summary-row">
           {format_time(incident.started_at)} · {incident.instance.name} · {Enum.join(

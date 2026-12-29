@@ -5,7 +5,62 @@ defmodule Bastion.Checks.Probe do
   alias Bastion.Checks.{Minute, External, Ping, Worker}
 
   @impl true
+  def perform(%{args: %{"recheck" => kind, "target" => id}}),
+    do: recheck(kind, id, DateTime.utc_now())
+
   def perform(%{args: %{"id" => id}}), do: run(id)
+
+  def schedule(kind, id, at) do
+    new(%{recheck: kind, target: id},
+      scheduled_at: at,
+      queue: if(kind == "node", do: :node_checks, else: :public_checks)
+    )
+    |> Oban.insert!()
+  end
+
+  def recheck(kind, id, at) do
+    target = if kind == "node", do: Repo.get(Node, id), else: Instances.get_instance(id)
+
+    if target && !Bastion.Monitoring.silence(target, at) do
+      placement = if kind == "instance", do: Bastion.Nodes.placement_for(id)
+
+      {node_id, revision} =
+        cond do
+          kind == "node" -> {id, target.credential_revision}
+          placement -> {placement.node_id, placement.revision}
+          true -> {nil, 0}
+        end
+
+      check = %Minute{
+        kind: kind,
+        target_id: id,
+        node_id: node_id,
+        revision: revision,
+        minute: Minute.floor_time(at),
+        started_at: at,
+        state: "complete"
+      }
+
+      facts = measure(check)
+      now = DateTime.utc_now()
+
+      Repo.transaction(fn ->
+        if current?(check, facts) do
+          Bastion.Monitoring.record(%{check | facts: facts, finished_at: now})
+
+          if kind == "instance",
+            do:
+              Worker.record(
+                Instances.get_instance(id),
+                facts["external"],
+                DateTime.truncate(now, :second)
+              )
+        end
+      end)
+    end
+
+    :ok
+  end
 
   def run(id, clock \\ &DateTime.utc_now/0) do
     now = clock.()
@@ -44,6 +99,9 @@ defmodule Bastion.Checks.Probe do
             set: [state: state, finished_at: now, duration_ms: duration, facts: facts]
           )
 
+        if count == 1,
+          do: Bastion.Monitoring.record(%{c | state: state, facts: facts, finished_at: now})
+
         if count == 1 and state == "complete" and c.kind == "instance" do
           Worker.record(
             Instances.get_instance(c.target_id),
@@ -56,9 +114,17 @@ defmodule Bastion.Checks.Probe do
     :ok
   rescue
     error ->
-      Repo.update_all(from(r in Minute, where: r.id == ^c.id and r.state == "running"),
-        set: [state: "worker_error", finished_at: clock.()]
-      )
+      Repo.transaction(fn ->
+        now = clock.()
+
+        {count, _} =
+          Repo.update_all(from(r in Minute, where: r.id == ^c.id and r.state == "running"),
+            set: [state: "worker_error", finished_at: now]
+          )
+
+        if count == 1,
+          do: Bastion.Monitoring.record(%{c | state: "worker_error", finished_at: now})
+      end)
 
       reraise error, __STACKTRACE__
   end

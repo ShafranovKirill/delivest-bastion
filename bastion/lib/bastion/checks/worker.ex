@@ -1,7 +1,7 @@
 defmodule Bastion.Checks.Worker do
   use Oban.Worker, queue: :checks, max_attempts: 1
 
-  alias Bastion.{Alerts, Downtime, Health, Instances, Maintenance}
+  alias Bastion.{Downtime, Health, Instances, Maintenance}
   alias Bastion.Checks.External
 
   @impl Oban.Worker
@@ -27,34 +27,25 @@ defmodule Bastion.Checks.Worker do
   end
 
   defp check_unplanned(instance, external, now) do
-    if Instances.busy?(instance.id) do
-      {:ok, updated} = Instances.update_checks(instance, external, instance.health)
-      updated
-    else
-      health =
-        Health.evaluate(
-          %{instance | external: external, checked_at: now, maintenance_until: nil},
-          now
-        )
+    health =
+      Health.evaluate(
+        %{instance | external: external, checked_at: now, maintenance_until: nil},
+        now
+      )
 
-      down_since = if health.level == :down, do: instance.down_since || now
+    # Public availability is measurable even without an Agent heartbeat.
+    health =
+      if health.level in [:unknown, :offline] && is_nil(instance.stopped_at) &&
+           instance.desired_state != "stopped" do
+        failures =
+          for {service, %{"ok" => false}} <- external, do: "Нет внешнего ответа: #{service}"
 
-      if confirmed?(health, instance.down_since, now),
-        do: apply_health(instance, external, health, down_since, now),
-        else: elem(Instances.update_checks(instance, external, instance.health, down_since), 1)
-    end
-  end
+        if failures == [], do: health, else: %{level: :down, problems: failures}
+      else
+        health
+      end
 
-  defp confirmed?(%{level: :down}, nil, _now), do: false
-
-  defp confirmed?(%{level: :down}, down_since, now),
-    do: DateTime.diff(now, down_since) >= Application.get_env(:bastion, :down_confirm_seconds, 50)
-
-  defp confirmed?(_health, _down_since, _now), do: true
-
-  defp apply_health(instance, external, health, down_since, now) do
-    previous = instance.health
-
+    down_since = if health.level == :down, do: instance.down_since || now
     {:ok, updated} = Instances.update_checks(instance, external, health.level, down_since)
 
     site_health =
@@ -62,11 +53,7 @@ defmodule Bastion.Checks.Worker do
         do: %{health | level: :unknown},
         else: health
 
-    downtime = Downtime.track(updated, site_health, down_since || now)
-
-    if instance.transport != "node" and to_string(health.level) != previous,
-      do: Alerts.health_changed(updated, previous, health, downtime)
-
+    Downtime.track(updated, site_health, now)
     updated
   end
 end

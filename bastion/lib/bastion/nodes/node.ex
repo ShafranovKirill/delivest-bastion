@@ -15,6 +15,7 @@ defmodule Bastion.Nodes.Node do
     field :ping_supported, :boolean, default: false
     field :credential_revoked_at, :utc_datetime_usec
     field :maintenance, :boolean, default: false
+    field :silenced_until, :utc_datetime_usec
     field :version, :string
     field :last_seen_at, :utc_datetime_usec
     field :sampled_at, :utc_datetime_usec

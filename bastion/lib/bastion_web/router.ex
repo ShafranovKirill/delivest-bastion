@@ -78,6 +78,7 @@ defmodule BastionWeb.Router do
 
     live_session :admin, on_mount: [{BastionWeb.Auth, :require_admin}] do
       live "/", OverviewLive, :index
+      live "/monitoring/incidents/:id", IncidentLive, :show
       live "/instances", InstanceLive.Index, :index
       live "/instances/:id", InstanceLive.Show, :show
       live "/instances/:id/move", InstanceLive.Move, :show

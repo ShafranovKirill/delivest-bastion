@@ -81,40 +81,16 @@ defmodule Bastion.ChecksTest do
 
     assert :ok = perform_job()
 
-    assert [%{health: "unknown", down_since: %DateTime{} = down_since}] =
-             Instances.list_instances()
-
-    refute_received {:telegram, _}
-
-    assert :ok = perform_job()
-
-    assert [%{health: "down", external: %{"api" => %{"status" => 502}}}] =
-             Instances.list_instances()
-
-    assert_received {:telegram,
-                     "🔴 Pizza: сайт работает с ошибками\n• API не отвечает снаружи (HTTP 502)"}
-
+    assert [%{health: "down", down_since: %DateTime{} = down_since}] = Instances.list_instances()
     assert [%{started_at: ^down_since}] = Bastion.Downtime.list_incidents(instance.id)
-
     assert :ok = perform_job()
     refute_received {:telegram, _}
-
-    stub(fn
-      %{host: "api.telegram.org"} = conn ->
-        {:ok, body, conn} = Plug.Conn.read_body(conn)
-        send(test_pid, {:telegram, Jason.decode!(body)["text"]})
-        Req.Test.json(conn, %{"ok" => true})
-
-      conn ->
-        app(conn)
-    end)
-
+    stub(&app/1)
     assert :ok = perform_job()
-    assert_received {:telegram, "✅ Pizza: всё работает\nПростой: " <> _}
     assert [%{ended_at: %DateTime{}}] = Bastion.Downtime.list_incidents(instance.id)
   end
 
-  test "a planned stop and a running command do not raise alarms" do
+  test "a running command cannot hide failure and a planned stop is distinct" do
     Application.put_env(:bastion, :telegram_bot_token, "bot")
     Application.put_env(:bastion, :telegram_chat_id, "42")
     test_pid = self()
@@ -141,7 +117,7 @@ defmodule Bastion.ChecksTest do
       })
 
     assert :ok = perform_job()
-    assert [%{health: "ok"}] = Instances.list_instances()
+    assert [%{health: "down"}] = Instances.list_instances()
     refute_received {:telegram, _}
 
     {:ok, _} = Instances.command_finished(instance.id, command.id, true, "stopped")
@@ -149,7 +125,7 @@ defmodule Bastion.ChecksTest do
 
     assert :ok = perform_job()
     assert [%{health: "stopped"}] = Instances.list_instances()
-    assert_received {:telegram, "⏸ Pizza: выключен по плану"}
+    refute_received {:telegram, _}
 
     start =
       Repo.insert!(%Bastion.Instances.Command{
@@ -160,36 +136,6 @@ defmodule Bastion.ChecksTest do
 
     {:ok, _} = Instances.command_finished(instance.id, start.id, true, "started")
     assert [%{stopped_at: nil}] = Instances.list_instances()
-  end
-
-  test "a single failed check is not downtime" do
-    Application.put_env(:bastion, :down_confirm_seconds, 50)
-    on_exit(fn -> Application.put_env(:bastion, :down_confirm_seconds, 0) end)
-
-    stub(&Plug.Conn.send_resp(&1, 502, ""))
-    instance = instance_fixture()
-    {:ok, _} = Instances.record_heartbeat(instance.id, healthy_status())
-    {:ok, _} = Instances.update_checks(Instances.get_instance(instance.id), %{}, :ok)
-    now = DateTime.utc_now(:second)
-
-    instance
-    |> Ecto.Changeset.change(last_seen_at: DateTime.add(now, 180))
-    |> Repo.update!()
-
-    Worker.check(Instances.get_instance(instance.id), now)
-    Worker.check(Instances.get_instance(instance.id), DateTime.add(now, 30))
-    assert [%{health: "ok"}] = Instances.list_instances()
-
-    stub(&app/1)
-    Worker.check(Instances.get_instance(instance.id), DateTime.add(now, 60))
-    assert [%{health: "ok", down_since: nil}] = Instances.list_instances()
-    assert Bastion.Downtime.list_incidents(instance.id) == []
-
-    stub(&Plug.Conn.send_resp(&1, 502, ""))
-    Worker.check(Instances.get_instance(instance.id), DateTime.add(now, 120))
-    Worker.check(Instances.get_instance(instance.id), DateTime.add(now, 180))
-    assert [%{health: "down"}] = Instances.list_instances()
-    assert [_incident] = Bastion.Downtime.list_incidents(instance.id)
   end
 
   test "maintenance checks retain evidence without opening downtime" do
@@ -212,7 +158,7 @@ defmodule Bastion.ChecksTest do
     current = Instances.get_instance(instance.id)
     expired = Worker.check(current, DateTime.add(now, 901))
     assert expired.down_since == DateTime.add(now, 901)
-    assert Bastion.Downtime.list_incidents(instance.id) == []
+    assert [_] = Bastion.Downtime.list_incidents(instance.id)
   end
 
   test "a check reads maintenance started during the external request" do
@@ -231,7 +177,7 @@ defmodule Bastion.ChecksTest do
     assert Bastion.Downtime.list_incidents(instance.id) == []
   end
 
-  test "the site gets time to start after a restart" do
+  test "a past restart cannot hide failure" do
     stub(&Plug.Conn.send_resp(&1, 502, ""))
     instance = instance_fixture()
     {:ok, _} = Instances.record_heartbeat(instance.id, healthy_status())
@@ -246,8 +192,8 @@ defmodule Bastion.ChecksTest do
 
     assert :ok = perform_job()
     assert :ok = perform_job()
-    assert [%{health: "ok"}] = Instances.list_instances()
-    assert Bastion.Downtime.list_incidents(instance.id) == []
+    assert [%{health: "down"}] = Instances.list_instances()
+    assert [_] = Bastion.Downtime.list_incidents(instance.id)
   end
 
   defp perform_job do

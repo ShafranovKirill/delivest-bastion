@@ -13,9 +13,13 @@ defmodule Bastion.MinuteTest do
     Inventory.fleet()
     Req.Test.stub(Bastion.Http, &app/1)
     assert :ok = Bastion.Checks.Worker.perform(%Oban.Job{})
+    assert [[nil]] = Repo.query!(File.read!("priv/monitoring/freshness.sql")).rows
     assert %{success: 2, failure: 0} = Oban.drain_queue(queue: :node_checks)
     assert %{success: 4, failure: 0} = Oban.drain_queue(queue: :public_checks)
     [first | _] = Repo.all(Minute)
+    sql = File.read!("priv/monitoring/freshness.sql")
+    assert [[timestamp]] = Repo.query!(sql).rows
+    assert DateTime.compare(timestamp, first.minute) == :eq
     cutoff = DateTime.add(first.minute, -30, :day)
     Repo.insert!(%Minute{first | id: nil, minute: DateTime.add(cutoff, -60)})
     Minute.plan(DateTime.add(first.minute, 60))

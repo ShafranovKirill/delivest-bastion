@@ -1104,6 +1104,7 @@ defmodule BastionWeb.InstanceLive.Show do
       current_path={~p"/instances/#{@instance.id}"}
       section_path={list_path(@search)}
     >
+      <p :if={Bastion.Alerts.muted?(@instance)}>Тишина до {datetime(@instance.muted_until)}</p>
       <.action_confirmation />
       <% detail = @selected_operation %>
       <.infrastructure_dialog
