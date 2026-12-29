@@ -250,5 +250,7 @@ defmodule Bastion.ChecksTest do
     assert Bastion.Downtime.list_incidents(instance.id) == []
   end
 
-  defp perform_job, do: Worker.perform(%Oban.Job{})
+  defp perform_job do
+    Enum.each(Instances.list_instances(), &Worker.check/1)
+  end
 end

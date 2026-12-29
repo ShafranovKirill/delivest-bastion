@@ -1,14 +1,14 @@
 defmodule Bastion.InventoryTest do
   use Bastion.DataCase, async: false
-  alias Bastion.{Inventory, Instances, Landing, Checks.Worker}
+  alias Bastion.{Inventory, Instances, Landing, Checks.Minute, Checks.Probe}
 
-  test "baseline on 5ab3fb4" do
+  test "minute fanout" do
     {nodes, managed, agent} = Inventory.fleet()
     assert length(nodes) == 2 and length(managed) == 3 and agent.transport != "node"
     assert map_size(Bastion.Nodes.active_placements()) == 3
     owner = self()
 
-    for delay <- [0, 100, 0, 100, 0, 100] do
+    for {delay, index} <- Enum.with_index([0, 100, 0, 100, 0, 100]) do
       Req.Test.stub(Bastion.Http, fn c ->
         send(owner, {:hit, c.host, c.request_path})
         if c.host == "north.test", do: Process.sleep(delay)
@@ -18,7 +18,14 @@ defmodule Bastion.InventoryTest do
           else: Plug.Conn.send_resp(c, 200, ~s(<div id="app"></div>))
       end)
 
-      {us, :ok} = :timer.tc(fn -> Worker.perform(%{}) end)
+      {us, :ok} =
+        :timer.tc(fn ->
+          now = DateTime.add(DateTime.utc_now(), index * 60)
+
+          Minute.plan(now)
+          |> Task.async_stream(fn c -> Probe.run(c.id, fn -> now end) end)
+          |> Enum.each(fn {:ok, :ok} -> :ok end)
+        end)
 
       hits =
         for _ <- 1..8 do

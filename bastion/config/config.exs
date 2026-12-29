@@ -71,6 +71,8 @@ config :bastion, Oban,
   repo: Bastion.Repo,
   queues: [
     checks: 2,
+    public_checks: 20,
+    node_checks: 10,
     backups: 1,
     push: 2,
     telegram: 1,

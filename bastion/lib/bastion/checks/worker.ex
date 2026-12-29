@@ -1,16 +1,12 @@
 defmodule Bastion.Checks.Worker do
   use Oban.Worker, queue: :checks, max_attempts: 1
 
-  alias Bastion.{Alerts, Downtime, Fleet, Health, Instances, Maintenance}
+  alias Bastion.{Alerts, Downtime, Health, Instances, Maintenance}
   alias Bastion.Checks.External
 
   @impl Oban.Worker
   def perform(_job) do
-    Instances.list_instances()
-    |> Task.async_stream(&check/1, timeout: 60_000, on_timeout: :kill_task, max_concurrency: 10)
-    |> Stream.run()
-
-    Fleet.reconcile()
+    Bastion.Checks.Minute.plan(DateTime.utc_now())
     :ok
   end
 
@@ -18,6 +14,10 @@ defmodule Bastion.Checks.Worker do
     external = External.run(instance.hosts)
     instance = Instances.get_instance(instance.id) || instance
 
+    record(instance, external, now)
+  end
+
+  def record(instance, external, now) do
     if Maintenance.active?(instance, now) do
       {:ok, updated} = Instances.update_checks(instance, external, :maintenance)
       updated

@@ -575,6 +575,9 @@ defmodule Bastion.Nodes do
           |> Ecto.Changeset.change(
             registration_token_hash: nil,
             credential_hash: hash(credential),
+            registered_at: DateTime.utc_now(),
+            probe_session: nil,
+            ping_supported: false,
             credential_revoked_at: nil,
             credential_revision: node.credential_revision + 1
           )
