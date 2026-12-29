@@ -467,8 +467,8 @@ defmodule BastionWeb.CoreComponents do
     ~H"""
     <div class="bs-setting-row">
       <div>
-        <label class="font-medium" for={@for}>{@title}</label>
-        <p :if={@hint} class="bs-infra-muted text-sm">{@hint}</p>
+        <label for={@for}>{@title}</label>
+        <p :if={@hint} class="bs-infra-muted">{@hint}</p>
       </div>
       {render_slot(@inner_block)}
     </div>

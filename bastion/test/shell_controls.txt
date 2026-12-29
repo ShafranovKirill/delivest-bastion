@@ -1,6 +1,6 @@
-.staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) width: 2.25rem
-.staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) min-width: 2.25rem
-.staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) height: 2.25rem
+.staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) width: 2rem
+.staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) min-width: 2rem
+.staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) height: 2rem
 .staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) padding: 0
 .staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) border-radius: var(--staff-radius-control)
 .staff-header :is(#staff-header-sidebar-controls, .bs-icon-button) svg width: 22px

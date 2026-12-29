@@ -1,32 +1,8 @@
 const {chromium} = require("playwright")
 const assert = require("node:assert/strict")
-const fs = require("node:fs")
-const base = "http://localhost:49126"
+const login = require("../shell/login.cjs")
 async function run(browser) {
-  const page = await browser.newPage({viewport:{width:1280,height:800},serviceWorkers:"block"})
-  page.setDefaultTimeout(4500)
-  page.on("pageerror", e => console.error(e.message))
-  await page.route("**/*", route => {
-    const {origin,pathname} = new URL(route.request().url())
-    if (origin !== base) return route.abort()
-    if (/^\/(assets|fonts)\//.test(pathname)) {
-      const file = "priv/static" + pathname
-      return fs.existsSync(file) ? route.fulfill({path:file}) : route.abort()
-    }
-    return route.continue()
-  })
-  await page.goto(base+"/login")
-  await page.fill("[name='session[login]']","admin")
-  await page.fill("[name='session[password]']","secret")
-  await page.click("#login-form button[type=submit]")
-  await page.waitForSelector("#login-code-form")
-  await page.fill(".bs-code-input",fs.readFileSync(process.env.PROBE_CODE,"utf8"))
-  await page.click("#login-code-submit")
-  await page.waitForSelector(".phx-connected h1")
-  async function visit(url) {
-    await page.goto(base+url)
-    await page.waitForSelector(".phx-connected h1")
-  }
+  const {page,visit,base} = await login(browser)
   await visit("/nodes")
   const height = selector => page.locator(selector).first().evaluate(el=>el.getBoundingClientRect().height)
   assert(Math.abs(await height("#nodes-q")-34.4)<1)

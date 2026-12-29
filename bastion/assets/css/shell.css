@@ -5,9 +5,9 @@ h2 { font-size: 1.1rem; line-height: 1.35; }
 .staff-sidebar-overlay { background: var(--staff-overlay); }
 .staff-sidebar-nav-link { color: var(--staff-help); }
 .staff-header :is(#header-sidebar-toggle, #command-trigger, .bs-icon-button) {
-  width: 2.25rem;
-  min-width: 2.25rem;
-  height: 2.25rem;
+  width: 2rem;
+  min-width: 2rem;
+  height: 2rem;
   padding: 0;
   border-radius: var(--staff-radius-control);
 }
