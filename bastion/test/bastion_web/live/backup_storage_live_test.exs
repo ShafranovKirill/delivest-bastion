@@ -30,6 +30,8 @@ defmodule BastionWeb.BackupStorageLiveTest do
 
     external = BackupStorage.current()
     assert external.mode == "external"
+    render_submit(view, "save", %{"revision" => "0", "backup_storage" => %{"mode" => "local"}})
+    assert BackupStorage.current().mode == "external"
     refute external.encrypted_secret == "my-external-secret"
     assert has_element?(view, "#backup_storage_password[value='']")
 

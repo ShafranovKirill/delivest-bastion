@@ -27,14 +27,15 @@ defmodule BastionWeb.SessionHTML do
           required
           class="bs-input"
         />
-        <button
+        <.button
           id="login-submit"
           type="submit"
-          class="bs-button bs-button-primary mt-1 w-full"
+          variant="primary"
+          class="mt-1 w-full"
           phx-disable-with="Входим…"
         >
           Войти
-        </button>
+        </.button>
       </.form>
       <p :if={Bastion.LoginCodes.required?()} class="text-center text-xs text-base-content/60">
         После пароля бот пришлёт код в Telegram.
@@ -75,18 +76,19 @@ defmodule BastionWeb.SessionHTML do
           required
           class="bs-input bs-code-input"
         />
-        <button
+        <.button
           id="login-code-submit"
           type="submit"
-          class="bs-button bs-button-primary mt-1 w-full"
+          variant="primary"
+          class="mt-1 w-full"
           phx-disable-with="Проверяем…"
         >
           Войти
-        </button>
+        </.button>
       </.form>
-      <.link id="login-code-restart" href={~p"/login"} class="bs-button bs-button-outline w-full">
+      <.button id="login-code-restart" href={~p"/login"} variant="outline" class="w-full">
         Вернуться ко входу
-      </.link>
+      </.button>
     </.auth_shell>
     """
   end

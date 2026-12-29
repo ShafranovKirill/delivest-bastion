@@ -99,7 +99,12 @@ defmodule BastionWeb.DomainLiveTest do
     |> render_submit()
 
     assert has_element?(index, "#new-domain")
-    assert has_element?(index, "#domain_hostname[aria-describedby=\"domain_hostname-error-0\"]")
+
+    assert has_element?(
+             index,
+             "#domain_hostname[aria-describedby=\"domain_hostname-hint domain_hostname-error-0\"]"
+           )
+
     assert Domains.list_domains() == []
   end
 
@@ -148,7 +153,11 @@ defmodule BastionWeb.DomainLiveTest do
     |> form("#new-domain", domain: %{hostname: "pizza.example.com"})
     |> render_submit()
 
-    assert has_element?(index, "#domain_hostname[aria-describedby=\"domain_hostname-error-0\"]")
+    assert has_element?(
+             index,
+             "#domain_hostname[aria-describedby=\"domain_hostname-hint domain_hostname-error-0\"]"
+           )
+
     assert length(Domains.list_domains()) == 1
   end
 

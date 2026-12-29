@@ -218,6 +218,9 @@ defmodule BastionWeb.InstanceLive.Show do
      )}
   end
 
+  def handle_event("save_client", _, %{assigns: %{editing_client?: false}} = socket),
+    do: {:noreply, socket}
+
   def handle_event("save_client", %{"client" => attrs}, socket) do
     case Instances.update_client(socket.assigns.instance, attrs) do
       {:ok, instance} ->
@@ -1220,13 +1223,13 @@ defmodule BastionWeb.InstanceLive.Show do
         class="bs-infra-callout text-sm flex flex-wrap items-center justify-between gap-3"
       >
         <span>Обслуживание до {datetime(@instance.maintenance_until)}. Сервис продолжает работать, простои не учитываются.</span>
-        <button
+        <.button
           id="maintenance-finish"
           type="button"
-          class="bs-button bs-button-outline"
+          variant="outline"
           phx-click="maintenance_finish"
           data-action-confirm="Завершить обслуживание сейчас?"
-        >Завершить обслуживание</button>
+        >Завершить обслуживание</.button>
       </div>
 
       <div
@@ -1343,15 +1346,15 @@ defmodule BastionWeb.InstanceLive.Show do
                     {datetime(CrmAlerts.inserted_at(order))}
                   </td>
                   <td class="text-right">
-                    <button
+                    <.button
                       type="button"
-                      class="bs-button bs-button-outline"
+                      variant="outline"
                       phx-click="crm_dismiss"
                       phx-value-id={order["id"]}
                       title="Заказ передан вручную или ошибка исправлена"
                     >
                       <.icon name="check" class="size-4" /> Убрал
-                    </button>
+                    </.button>
                   </td>
                 </tr>
               </tbody>
@@ -1520,16 +1523,16 @@ defmodule BastionWeb.InstanceLive.Show do
                     )}
               </p>
               <div role="group" aria-label="Период графика" class="bs-page-tabs">
-                <button
+                <.button
                   :for={period <- Metrics.periods()}
                   type="button"
                   aria-pressed={to_string(@metrics_period == period)}
                   phx-click="metrics_period"
                   phx-value-period={period}
-                  class="bs-button"
+                  variant="outline"
                 >
                   {Metrics.period_label(period)}
-                </button>
+                </.button>
               </div>
             </div>
 
@@ -1595,14 +1598,14 @@ defmodule BastionWeb.InstanceLive.Show do
       >
         <div class="bs-infra-toolbar">
           <h2 class="font-semibold">Логи и диагностика</h2>
-          <button
+          <.button
             type="button"
             id="technical-details-open"
-            class="bs-button bs-button-outline"
+            variant="outline"
             data-open-dialog="technical-details"
           >
             Контейнеры и проверки
-          </button>
+          </.button>
         </div>
         <.infrastructure_dialog
           id="technical-details"
@@ -1704,19 +1707,20 @@ defmodule BastionWeb.InstanceLive.Show do
               />
               <.input
                 field={@logs_form[:tail]}
+                unit="строк"
                 type="number"
-                label="Строк"
+                label="Объём журнала"
                 min="1"
                 max="2000"
                 required
               />
-              <button
+              <.button
                 type="submit"
-                class="bs-button bs-button-outline"
+                variant="outline"
                 disabled={!@instance.online || busy?(@commands)}
               >
                 Показать
-              </button>
+              </.button>
             </.form>
           </div>
         </section>
@@ -1789,16 +1793,16 @@ defmodule BastionWeb.InstanceLive.Show do
 
   defp technical_detail_button(assigns) do
     ~H"""
-    <button
+    <.button
       id={"detail-#{@record.id}"}
       type="button"
-      class="bs-button bs-button-outline"
+      variant="outline"
       phx-click="open_technical_detail"
       phx-value-id={@record.id}
       aria-haspopup="dialog"
     >
       {@label}
-    </button>
+    </.button>
     """
   end
 
@@ -1815,12 +1819,12 @@ defmodule BastionWeb.InstanceLive.Show do
     >
       <div class="flex items-center justify-between gap-3">
         <h2 class="font-semibold">Клиент и подписка</h2>
-        <button
+        <.button
           id="edit-client"
           type="button"
           phx-click="edit_client"
-          class="bs-button bs-button-outline"
-        >Изменить</button>
+          variant="outline"
+        >Изменить</.button>
       </div>
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <div :if={@instance.transport != "node"} id="client-payment" class="space-y-2">
@@ -1876,63 +1880,71 @@ defmodule BastionWeb.InstanceLive.Show do
         for={@client_form}
         id="client-form"
         phx-submit="save_client"
-        class="bs-infra-form sm:grid-cols-2"
+        phx-hook="DraftForm"
+        class="bs-infra-form"
       >
-        <.input
-          field={@client_form[:contact_phone]}
-          type="tel"
-          label="Телефон клиента"
-        />
-        <.input
-          :if={@instance.transport != "node"}
-          field={@client_form[:payment_due_on]}
-          type="date"
-          label="Дата оплаты / оплачено до"
-        />
-        <div class="sm:col-span-2">
-          <.input
-            field={@client_form[:social_links]}
-            type="textarea"
-            label="Ссылки на соцсети"
-            placeholder="https://t.me/username"
-          />
-        </div>
-        <.input
-          :if={@instance.transport != "node"}
-          field={@client_form[:admin_login]}
-          type="text"
-          label="Логин от админки"
-          autocomplete="off"
-        />
-        <.input
-          :if={@instance.transport != "node"}
-          field={@client_form[:admin_password]}
-          type="password"
-          label="Новый пароль от админки"
-          value=""
-          autocomplete="new-password"
-          placeholder="Оставьте пустым, чтобы сохранить текущий"
-        />
-        <p
-          :if={@instance.transport != "node"}
-          class="sm:col-span-2 text-xs text-base-content/50"
-        >
-          Одно уведомление в Telegram в день оплаты, с 09:00 по Москве. {if !Bastion.Telegram.configured?(),
-            do: "Telegram пока не настроен."}
-        </p>
-        <div class="sm:col-span-2 bs-infra-actions bs-infra-divider">
-          <button
+        <.section_tabs id="client-tabs">
+          <:panel title="Контакты">
+            <.input
+              field={@client_form[:contact_phone]}
+              type="tel"
+              label="Телефон клиента"
+            />
+            <div class="sm:col-span-2">
+              <.input
+                field={@client_form[:social_links]}
+                type="textarea"
+                label="Ссылки на соцсети"
+                placeholder="https://t.me/username"
+              />
+            </div>
+          </:panel>
+          <:panel :if={@instance.transport != "node"} title="Подписка и доступ">
+            <.input
+              :if={@instance.transport != "node"}
+              field={@client_form[:payment_due_on]}
+              type="date"
+              label="Дата оплаты / оплачено до"
+            />
+            <.input
+              :if={@instance.transport != "node"}
+              field={@client_form[:admin_login]}
+              type="text"
+              label="Логин от админки"
+              autocomplete="off"
+            />
+            <.input
+              :if={@instance.transport != "node"}
+              field={@client_form[:admin_password]}
+              type="password"
+              label="Новый пароль от админки"
+              value=""
+              autocomplete="new-password"
+              placeholder="Оставьте пустым, чтобы сохранить текущий"
+            />
+            <p
+              :if={@instance.transport != "node"}
+              class="sm:col-span-2 text-xs text-base-content/50"
+            >
+              Одно уведомление в Telegram в день оплаты, с 09:00 по Москве. {if !Bastion.Telegram.configured?(),
+                do: "Telegram пока не настроен."}
+            </p>
+          </:panel>
+        </.section_tabs>
+        <div class="bs-infra-actions bs-infra-divider">
+          <.button
             id="save-client"
             type="submit"
             phx-disable-with="Сохраняю…"
-            class="bs-button bs-button-primary"
-          >Сохранить</button>
-          <button
+            variant="primary"
+          >Сохранить</.button>
+          <.button
             id="cancel-client"
+            data-discard
             type="button"
             phx-click="cancel_client"
-            class="bs-button bs-button-outline"
-          >Отмена</button>
+            variant="outline"
+          >Отмена</.button>
         </div>
       </.form>
     </.infrastructure_dialog>

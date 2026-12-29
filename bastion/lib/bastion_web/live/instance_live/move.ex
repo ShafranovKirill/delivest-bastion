@@ -203,12 +203,12 @@ defmodule BastionWeb.InstanceLive.Move do
         <section class="bs-infra-card bs-infra-section space-y-3">
           <div class="bs-infra-toolbar">
             <h2 class="font-semibold">{@instance.name}</h2>
-            <.link
+            <.button
               navigate={card_path(@instance.id, @search, "placement")}
-              class="bs-button bs-button-outline"
+              variant="outline"
             >
               К размещению
-            </.link>
+            </.button>
           </div>
           <dl class="bs-infra-facts">
             <div>
@@ -292,15 +292,15 @@ defmodule BastionWeb.InstanceLive.Move do
               required
             />
             <div class="bs-infra-actions">
-              <button
+              <.button
                 id="move-reserve"
                 type="submit"
-                class="bs-button bs-button-primary"
+                variant="primary"
                 disabled={@targets == []}
                 phx-disable-with="Резервируем…"
               >
                 Зарезервировать
-              </button>
+              </.button>
             </div>
           </.form>
         </section>
@@ -325,32 +325,32 @@ defmodule BastionWeb.InstanceLive.Move do
           </dl>
           <div class="bs-infra-toolbar">
             <div class="flex flex-wrap gap-2">
-              <.link
+              <.button
                 href={~p"/backups/snapshots/#{@instructions.snapshot_id}/download"}
-                class="bs-button bs-button-outline"
+                variant="outline"
               >
                 Скачать архив
-              </.link>
-              <button
+              </.button>
+              <.button
                 id="move-instructions-open"
                 type="button"
-                class="bs-button bs-button-outline"
+                variant="outline"
                 data-open-dialog="move-instructions"
               >
                 Команды подготовки
-              </button>
+              </.button>
             </div>
             <div class="flex flex-wrap items-center gap-2">
-              <button
+              <.button
                 id="move-confirm"
                 type="button"
                 phx-click="confirm"
                 phx-value-operation={@move.id}
                 data-action-key={@move.id}
                 phx-disable-with="Проверяем…"
-                class="bs-button bs-button-primary"
+                variant="primary"
                 data-action-confirm={"Проверить и переключить франшизу на #{@instructions.target.node.name}?"}
-              >Проверить и активировать</button>
+              >Проверить и активировать</.button>
               <.infrastructure_menu id="move-actions" label="Действия с переносом">
                 <button
                   type="button"
@@ -413,15 +413,15 @@ defmodule BastionWeb.InstanceLive.Move do
                 minlength="10"
               />
               <div class="bs-infra-actions">
-                <button type="button" class="bs-button bs-button-outline" data-close-dialog>Закрыть</button>
-                <button
+                <.button type="button" variant="outline" data-close-dialog>Закрыть</.button>
+                <.button
                   id="move-cancel"
                   type="submit"
-                  class="bs-button bs-button-danger"
+                  variant="danger"
                   phx-disable-with="Отменяем…"
                   data-action-key={@move.id}
                   data-action-confirm="Подтвердить удаление и изоляцию целевой установки и отменить резервирование?"
-                >Отменить резервирование</button>
+                >Отменить резервирование</.button>
               </div>
             </.form>
           </.infrastructure_dialog>

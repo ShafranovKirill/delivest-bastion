@@ -29,7 +29,7 @@ defmodule BastionWeb.ErrorHTML do
         <h1 class="text-xl font-semibold tracking-tight">{@title}</h1>
         <p class="text-sm text-base-content/70">{@description}</p>
       </div>
-      <.link href={~p"/"} class="bs-button bs-button-primary w-full">На обзор</.link>
+      <.button href={~p"/"} variant="primary" class="w-full">На обзор</.button>
     </SessionHTML.auth_shell>
     """
   end

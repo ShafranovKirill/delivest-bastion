@@ -1,0 +1,32 @@
+.bs-icon-button, .bs-button border-radius: var(--staff-radius-control)
+.bs-icon-button, .bs-button padding-inline: .75rem
+.bs-icon-button, .bs-button min-height: 2.25rem
+.bs-icon-button, .bs-button font-size: .875rem
+.bs-icon-button padding: 0
+.bs-icon-button width: 2rem
+.bs-icon-button min-height: 2rem
+.bs-icon-button min-width: var(--staff-control-touch-height)
+.bs-icon-button min-height: var(--staff-control-touch-height)
+.bs-button, .bs-menu-item min-height: var(--staff-control-touch-height)
+.bs-auth-card :is(.bs-button, .bs-input) min-height: 3rem
+.bs-input width: 100%
+.bs-input border-radius: var(--staff-radius-control)
+.bs-input min-height: var(--staff-control-height)
+.bs-input padding: .45rem .625rem
+.bs-input font-size: 1rem
+.bs-infra-table width: 100%
+.bs-infra-table font-size: .875rem
+.bs-infra-table :is(th, td) padding: .8rem .85rem
+.bs-infra-table th font-size: .85rem
+.bs-infra-table td:first-child width: 29%
+.bs-infra-table thead width: 1px
+.bs-infra-table thead height: 1px
+.bs-infra-table tbody tr padding: .625rem .75rem
+.bs-infra-table td padding: 0
+.bs-infra-table td:first-child width: auto
+.bs-infra-table [data-label]::before font-size: .6875rem
+.bs-franchise-search .bs-input min-height: var(--staff-control-compact-height)
+.bs-franchise-search .bs-input padding: .25rem .625rem .25rem 2rem
+.bs-table-tools .bs-input min-height: var(--staff-control-compact-height)
+.bs-table-tools .bs-input padding-block: .25rem
+.bs-input, .bs-table-tools .bs-input, .bs-franchise-search .bs-input min-height: var(--staff-control-touch-height)

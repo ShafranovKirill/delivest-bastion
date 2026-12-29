@@ -1,11 +1,12 @@
 defmodule BastionWeb.BackupStorageLive do
   use BastionWeb, :live_view
+  import BastionWeb.Shared.InfrastructureComponents, only: [section: 1]
 
   alias Bastion.{BackupStorage, Storage}
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, socket |> assign(page_title: "Настройки S3", checking: false) |> load()}
+    {:ok, socket |> assign(page_title: "Настройки S3", checking: false, revision: 0) |> load()}
   end
 
   @impl true
@@ -14,15 +15,15 @@ defmodule BastionWeb.BackupStorageLive do
     {:noreply, assign(socket, form: form)}
   end
 
-  def handle_event("save", %{"backup_storage" => attrs}, socket) do
-    case BackupStorage.save(attrs) do
-      {:ok, _profile} ->
-        {:noreply, socket |> load() |> put_flash(:info, "Хранилище бэкапов сохранено")}
-
-      {:error, changeset} ->
-        {:noreply, assign(socket, form: to_form(changeset))}
+  def handle_event("save", %{"revision" => revision, "backup_storage" => attrs}, socket) do
+    if !socket.assigns.checking && revision == Integer.to_string(socket.assigns.revision) do
+      save(socket, attrs)
+    else
+      {:noreply, socket}
     end
   end
+
+  def handle_event("save", _, socket), do: {:noreply, socket}
 
   def handle_event("check", _, %{assigns: %{checking: false, profile: %{id: id}}} = socket)
       when not is_nil(id) do
@@ -56,6 +57,20 @@ defmodule BastionWeb.BackupStorageLive do
      |> put_flash(:error, "Проверка S3 не прошла. Проверьте адрес, бакет и права доступа.")}
   end
 
+  defp save(socket, attrs) do
+    case BackupStorage.save(attrs) do
+      {:ok, _profile} ->
+        {:noreply,
+         socket
+         |> update(:revision, &(&1 + 1))
+         |> load()
+         |> put_flash(:info, "Хранилище бэкапов сохранено")}
+
+      {:error, changeset} ->
+        {:noreply, assign(socket, form: to_form(changeset))}
+    end
+  end
+
   defp load(socket) do
     profile = BackupStorage.current() || %BackupStorage{}
     profile = %{profile | region: profile.region || "us-east-1"}
@@ -73,64 +88,77 @@ defmodule BastionWeb.BackupStorageLive do
       section_path={~p"/settings/s3"}
     >
       <div class="mx-auto max-w-3xl space-y-5">
-        <section
-          aria-labelledby="backup-storage-heading"
-          class="space-y-4 rounded-lg border border-base-300 bg-base-100 p-5"
-        >
-          <h2 id="backup-storage-heading" class="text-lg font-semibold">Хранилище бэкапов Node</h2>
-
-          <.form for={@form} id="backup-storage-form" phx-change="validate" phx-submit="save">
-            <.input
-              field={@form[:mode]}
-              type="select"
-              label="Хранилище"
-              options={[{"Локальное S3 на Бастионе", "local"}, {"Внешнее S3", "external"}]}
-            />
+        <.section id="backup-storage-heading" title="Хранилище бэкапов Node">
+          <.form
+            for={@form}
+            id="backup-storage-form"
+            phx-hook="DraftForm"
+            data-revision={@revision}
+            phx-change="validate"
+            phx-submit="save"
+          >
+            <.input type="hidden" name="revision" value={@revision} />
+            <.setting_row title="Хранилище" for={@form[:mode].id}>
+              <.input
+                field={@form[:mode]}
+                type="select"
+                options={[{"Локальное S3 на Бастионе", "local"}, {"Внешнее S3", "external"}]}
+              />
+            </.setting_row>
             <p :if={@form[:mode].value == "local"} class="mb-4 text-sm text-base-content/70">
               Архивы хранятся на сервере Бастиона в SeaweedFS.
             </p>
-            <div :if={@form[:mode].value == "external"} class="grid gap-x-4 sm:grid-cols-2">
-              <.input
-                field={@form[:url]}
-                type="url"
-                label="Адрес S3"
-                placeholder="https://s3.example.com"
-              />
-              <.input field={@form[:bucket]} label="Бакет" />
-              <.input field={@form[:region]} label="Регион" />
-              <.input field={@form[:access_key]} label="Access Key ID" autocomplete="off" />
-              <.input
-                field={@form[:password]}
-                type="password"
-                label="Secret Access Key"
-                value=""
-                autocomplete="new-password"
-                placeholder={if @profile.encrypted_secret, do: "Сохранён"}
-              />
+            <div :if={@form[:mode].value == "external"} class="grid gap-3">
+              <.setting_row title="Адрес S3" for={@form[:url].id}>
+                <.input
+                  field={@form[:url]}
+                  type="url"
+                  placeholder="https://s3.example.com"
+                />
+              </.setting_row>
+              <.setting_row title="Бакет" for={@form[:bucket].id}>
+                <.input field={@form[:bucket]} />
+              </.setting_row>
+              <.setting_row title="Регион" for={@form[:region].id}>
+                <.input field={@form[:region]} />
+              </.setting_row>
+              <.setting_row title="Access Key ID" for={@form[:access_key].id}>
+                <.input field={@form[:access_key]} autocomplete="off" />
+              </.setting_row>
+              <.setting_row title="Secret Access Key" for={@form[:password].id}>
+                <.input
+                  field={@form[:password]}
+                  type="password"
+                  value=""
+                  autocomplete="new-password"
+                  placeholder={if @profile.encrypted_secret, do: "Сохранён"}
+                />
+              </.setting_row>
             </div>
 
             <div class="mt-4 flex flex-wrap gap-2">
-              <button
+              <.button
                 id="backup-storage-save"
-                class="btn btn-primary"
+                phx-disable-with="Сохраняю…"
+                variant="primary"
                 type="submit"
                 disabled={@checking}
               >
                 Сохранить
-              </button>
-              <button
+              </.button>
+              <.button
                 :if={@profile.id}
                 id="backup-storage-check"
-                class="btn btn-outline"
+                variant="outline"
                 type="button"
                 phx-click="check"
-                disabled={@checking}
+                busy={@checking}
               >
                 {if @checking, do: "Проверяем S3…", else: "Проверить сохранённое подключение"}
-              </button>
+              </.button>
             </div>
           </.form>
-        </section>
+        </.section>
       </div>
     </Layouts.app>
     """

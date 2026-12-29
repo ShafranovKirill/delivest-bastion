@@ -660,14 +660,14 @@ defmodule BastionWeb.InstanceLive.Index do
       current_path="/instances"
     >
       <:action>
-        <button
+        <.button
           id="managed-create-open"
           type="button"
-          class="bs-button bs-button-primary"
+          variant="primary"
           phx-click="open_create"
         >
           <.icon name="plus" class="size-4" /> Создать<span class="hidden sm:inline">франшизу</span>
-        </button>
+        </.button>
       </:action>
       <div class="bs-infra-toolbar">
         <.form
@@ -852,9 +852,10 @@ defmodule BastionWeb.InstanceLive.Index do
           >
             {@managed_rollout_error}
           </p>
-          <button
+          <.button
+            type="submit"
             id="managed-rollout-start"
-            class="bs-button bs-button-primary"
+            variant="primary"
             phx-disable-with="Запускаем…"
             disabled={
               @rollout_preview.targets == [] or not match?({:ok, _}, @rollout_preview.release) or
@@ -865,7 +866,7 @@ defmodule BastionWeb.InstanceLive.Index do
                   & &1.id
                 )
             }
-          >Начать обновление</button>
+          >Начать обновление</.button>
         </.form>
         <div :if={@managed_rollout} id="managed-rollout-progress" class="bs-infra-divider space-y-2">
           <p>
@@ -877,18 +878,20 @@ defmodule BastionWeb.InstanceLive.Index do
           <p :if={@managed_rollout.paused_reason} class="bs-infra-muted">
             {@managed_rollout.paused_reason}
           </p>
-          <button
+          <.button
             :if={@managed_rollout.status == "running"}
+            type="button"
             phx-click="managed_rollout_pause"
             phx-value-id={@managed_rollout.id}
-            class="bs-button bs-button-outline"
-          >Приостановить очередь</button>
-          <button
+            variant="outline"
+          >Приостановить очередь</.button>
+          <.button
             :if={@managed_rollout.status == "paused"}
+            type="button"
             phx-click="managed_rollout_resume"
             phx-value-id={@managed_rollout.id}
-            class="bs-button bs-button-outline"
-          >Продолжить очередь</button>
+            variant="outline"
+          >Продолжить очередь</.button>
           <ul class="space-y-1">
             <li :for={item <- Enum.sort_by(@managed_rollout.items, & &1.position)} class="break-words">
               <.link navigate={instance_path(item.instance_id, @search)} class="bs-link">{item.instance.name}</.link>

@@ -166,24 +166,24 @@ defmodule BastionWeb.DomainLive.Show do
           class="bs-infra-toolbar justify-end"
         >
           <div class="flex flex-wrap items-center gap-2">
-            <button
+            <.button
               :if={@domain.state == "free" && @instance_options != []}
               id="reserve-domain-open"
               type="button"
-              class="bs-button bs-button-primary"
+              variant="primary"
               data-open-dialog="reserve-domain-panel"
             >
               Привязать к франшизе
-            </button>
-            <button
+            </.button>
+            <.button
               :if={@domain.dns_mode == "regru" && @domain.zone}
               id="zone-access-open"
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               data-open-dialog="zone-access"
             >
               Доступ REG.RU
-            </button>
+            </.button>
           </div>
         </div>
 
@@ -254,15 +254,15 @@ defmodule BastionWeb.DomainLive.Show do
                 <td data-label="Состояние"><.domain_badge state={binding.state} /></td>
                 <td class="bs-infra-row-actions">
                   <div class="flex flex-wrap items-center justify-end gap-2">
-                    <button
+                    <.button
                       id={"dns-open-#{binding.id}"}
                       type="button"
-                      class="bs-button bs-button-outline"
+                      variant="outline"
                       phx-mounted={proof_for(@proof, binding.id) && JS.focus()}
                       data-open-dialog={"dns-panel-#{binding.id}"}
                     >
                       {if proof_for(@proof, binding.id), do: "Инструкция DNS", else: "DNS и HTTPS"}
-                    </button>
+                    </.button>
                     <.infrastructure_menu
                       :if={binding.state != "released"}
                       id={"binding-actions-#{binding.id}"}
@@ -310,16 +310,16 @@ defmodule BastionWeb.DomainLive.Show do
             required
           />
           <div class="bs-infra-actions">
-            <button
+            <.button
               id="check-zone"
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               phx-click="check_zone_access"
               phx-disable-with="Проверяем…"
             >
               Проверить подключение
-            </button>
-            <button class="bs-button bs-button-primary" phx-disable-with="Сохраняем…">Сохранить</button>
+            </.button>
+            <.button type="submit" variant="primary" phx-disable-with="Сохраняем…">Сохранить</.button>
           </div>
         </.form>
         <.infrastructure_feedback feedback={@zone_check} />
@@ -353,8 +353,8 @@ defmodule BastionWeb.DomainLive.Show do
             label="Привязка"
           />
           <div class="bs-infra-actions">
-            <button type="button" class="bs-button bs-button-outline" data-close-dialog>Отмена</button>
-            <button class="bs-button bs-button-primary" phx-disable-with="Резервируем…">Зарезервировать</button>
+            <.button type="button" variant="outline" data-close-dialog>Отмена</.button>
+            <.button type="submit" variant="primary" phx-disable-with="Резервируем…">Зарезервировать</.button>
           </div>
         </.form>
         <.infrastructure_feedback feedback={@reserve_feedback} />
@@ -376,13 +376,13 @@ defmodule BastionWeb.DomainLive.Show do
         description="После освобождения адрес перестанет обслуживать эту франшизу. Bastion удалит DNS-записи, созданные им для этой привязки."
         return_focus={"binding-actions-#{binding.id}"}
       >
-        <button
+        <.button
           type="button"
-          class="bs-button bs-button-danger"
+          variant="danger"
           phx-click="release"
           phx-value-binding-id={binding.id}
           data-close-dialog
-        >Освободить адрес</button>
+        >Освободить адрес</.button>
       </.infrastructure_confirmation>
     </Layouts.app>
     """
@@ -428,16 +428,16 @@ defmodule BastionWeb.DomainLive.Show do
         <p :if={@binding.failure_reason} class="bs-danger">{@binding.failure_reason}</p>
         <p :if={@binding.next_step}>{@binding.next_step}</p>
       </div>
-      <button
+      <.button
         :if={@binding.state in ~w(reserved waiting_dns error)}
         type="button"
-        class="bs-button bs-button-primary"
+        variant="primary"
         phx-click="prepare"
         phx-value-binding-id={@binding.id}
         phx-disable-with="Проверяем…"
       >
         Проверить и подключить
-      </button>
+      </.button>
       <.infrastructure_feedback feedback={@feedback} />
     </.infrastructure_dialog>
     """

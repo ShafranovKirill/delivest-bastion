@@ -186,16 +186,16 @@ defmodule BastionWeb.OperationsLive do
               <p class="bs-infra-muted text-sm">Результат пока недоступен.</p>
             <% end %>
             <div class="flex flex-wrap gap-2">
-              <.link
+              <.button
                 :if={@detail.instance}
                 navigate={
                   ~p"/instances/#{@detail.instance_id}?#{%{tab: "history", operation: @detail.id}}"
                 }
-                class="bs-button bs-button-outline"
-              >История франшизы</.link>
-              <.link navigate={~p"/nodes/#{@detail.node_id}"} class="bs-button bs-button-outline">
+                variant="outline"
+              >История франшизы</.button>
+              <.button navigate={~p"/nodes/#{@detail.node_id}"} variant="outline">
                 Карточка сервера
-              </.link>
+              </.button>
             </div>
           </div>
           <p :if={!@detail} class="bs-infra-muted text-sm">Запись не найдена.</p>

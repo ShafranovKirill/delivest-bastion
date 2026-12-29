@@ -30,13 +30,14 @@ import {installShell} from "./shell"
 import {FranchiseDraft, installFranchiseDraftRecovery} from "./franchise_draft"
 import {ShadcnToast} from "./toast"
 import {LandingSettings} from "./landing_settings"
+import {DraftForm} from "./draft_form"
 import {InfrastructureDialog} from "./node_wizard"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, PushToggle, FranchiseDraft, LandingSettings, InfrastructureDialog, ShadcnToast},
+  hooks: {...colocatedHooks, PushToggle, DraftForm, FranchiseDraft, LandingSettings, InfrastructureDialog, ShadcnToast},
 })
 
 // Show progress bar on live navigation and form submits

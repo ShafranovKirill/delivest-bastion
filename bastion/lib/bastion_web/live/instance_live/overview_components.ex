@@ -313,7 +313,7 @@ defmodule BastionWeb.InstanceLive.OverviewComponents do
       </div>
       <Shell.connection_note />
       {render_slot(@inner_block)}
-      <.link navigate={@path} class="bs-button bs-button-outline">Открыть карточку</.link>
+      <.button navigate={@path} variant="outline">Открыть карточку</.button>
     </dialog>
     """
   end

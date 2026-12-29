@@ -4,6 +4,25 @@ defmodule BastionWeb.NodeLiveTest do
   import Phoenix.LiveViewTest
   alias Bastion.Nodes
 
+  test "list pagination follows the filtered count and survives refresh", %{conn: conn} do
+    for i <- 1..21, do: {:ok, _, _} = Nodes.create_node("Server #{i}")
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    {:ok, list, _} = live(conn, ~p"/nodes")
+    list |> element("a[aria-label='Следующая страница']") |> render_click()
+    assert has_element?(list, "#nodes tbody tr", "Server 9")
+    refute has_element?(list, "#nodes tbody tr:nth-child(2)")
+    list |> form("#nodes-size", size: "50") |> render_change()
+    assert has_element?(list, "#nodes tbody tr:nth-child(21)")
+    refute has_element?(list, "[aria-label='Следующая страница']")
+    list |> form("#nodes-filters", q: "Server 21", sort: "desc") |> render_change()
+    send(list.pid, :refresh_resources)
+    assert has_element?(list, "#nodes tbody tr", "Server 21")
+    refute has_element?(list, "#nodes tbody tr:nth-child(2)")
+    refute has_element?(list, "[data-pagination]")
+    list |> element("#nodes-filters a", "Сбросить") |> render_click()
+    assert has_element?(list, "[data-pagination]")
+  end
+
   test "owner sees nodes and can command a selected prepared installation", %{conn: conn} do
     instance_id = Ecto.UUID.generate()
     {:ok, node, _} = Nodes.create_node("Test server")

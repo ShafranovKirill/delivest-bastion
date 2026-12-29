@@ -563,15 +563,12 @@ defmodule BastionWeb.LandingLive do
   defp period_links(assigns) do
     ~H"""
     <nav aria-label="Период статистики" class="flex flex-wrap gap-2">
-      <.link
+      <.button
         :for={{period, label} <- @periods}
         patch={landing_path(@tab, period)}
         aria-current={period == @period && "true"}
-        class={[
-          "bs-button",
-          if(period == @period, do: "bs-button-primary", else: "bs-button-outline")
-        ]}
-      >{label}</.link>
+        variant={if period == @period, do: "primary", else: "outline"}
+      >{label}</.button>
     </nav>
     """
   end

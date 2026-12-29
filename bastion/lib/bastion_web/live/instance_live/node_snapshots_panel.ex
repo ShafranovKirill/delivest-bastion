@@ -17,14 +17,14 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="font-semibold">Полная резервная копия</h3>
-        <button
+        <.button
           id="managed-snapshot-now"
           type="button"
-          class="bs-button bs-button-outline"
+          variant="outline"
           phx-click="managed_snapshot"
           disabled={@managed_snapshot_current && @managed_snapshot_current.status == "pending"}
           data-action-confirm="Создать полную копию? Выбранная франшиза остановится на время копирования."
-        >Создать копию</button>
+        >Создать копию</.button>
       </div>
       <p :if={@managed_snapshot_current && @managed_snapshot_current.status == "pending"}>
         Копирование выполняется.
@@ -71,14 +71,14 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
         >Скачать проверенную копию</.link>
         <code class="block break-all">SHA-256 {@managed_snapshot_restore_checked.checksum}</code>
       </div>
-      <.link
+      <.button
         :if={@managed_snapshot_latest}
         id="managed-snapshot-download"
         href={~p"/backups/snapshots/#{@managed_snapshot_latest.id}/download"}
-        class="bs-button bs-button-outline"
+        variant="outline"
       >
         Скачать копию
-      </.link>
+      </.button>
       <code
         :if={@managed_snapshot_latest && !@managed_snapshot_latest.restore_checked_at}
         class="block break-all"
@@ -90,21 +90,21 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
       >
         {@managed_snapshot_latest.error}
       </p>
-      <button
+      <.button
         :if={@managed_snapshot_latest && @managed_snapshot_latest.error}
         type="button"
-        class="bs-button bs-button-outline"
+        variant="outline"
         phx-click="managed_retry_prune"
       >
         Повторить очистку прежних копий
-      </button>
-      <button
+      </.button>
+      <.button
         :if={@managed_snapshot_latest && !@managed_snapshot_latest.restore_checked_at}
         id="managed-restore-check-open"
         type="button"
-        class="bs-button bs-button-outline"
+        variant="outline"
         data-open-dialog="managed-restore-check"
-      >Отметить проверку восстановления</button>
+      >Отметить проверку восстановления</.button>
       <.infrastructure_dialog
         :if={@managed_snapshot_latest && !@managed_snapshot_latest.restore_checked_at}
         id="managed-restore-check"
@@ -124,14 +124,14 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
             required
             minlength="10"
           />
-          <button
+          <.button
             type="submit"
-            class="bs-button bs-button-outline"
+            variant="outline"
             data-action-key={@managed_snapshot_latest.id}
             data-action-confirm="Подтвердить фактически выполненное восстановление этой копии?"
           >
             Подтвердить проверку восстановления
-          </button>
+          </.button>
         </.form>
       </.infrastructure_dialog>
       <p
@@ -148,17 +148,17 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="font-semibold">Дамп PostgreSQL</h3>
-        <button
+        <.button
           id="managed-database-backup-now"
           type="button"
-          class="bs-button bs-button-outline"
+          variant="outline"
           phx-click="managed_database_backup"
           disabled={
             !@node_placement || @node_placement.observed_state != "running" ||
               (@managed_database_current &&
                  @managed_database_current.status in ["pending", "uploaded"])
           }
-        >Создать дамп</button>
+        >Создать дамп</.button>
       </div>
       <p class="bs-infra-muted">
         Содержит только базу данных. Для полного восстановления нужна копия с файлами.
@@ -179,11 +179,11 @@ defmodule BastionWeb.InstanceLive.NodeSnapshotsPanel do
           @managed_database_latest.size
         )}
       </p>
-      <.link
+      <.button
         :if={@managed_database_latest}
         href={~p"/backups/snapshots/#{@managed_database_latest.id}/download"}
-        class="bs-button bs-button-outline"
-      >Скачать дамп</.link>
+        variant="outline"
+      >Скачать дамп</.button>
     </div>
     """
   end

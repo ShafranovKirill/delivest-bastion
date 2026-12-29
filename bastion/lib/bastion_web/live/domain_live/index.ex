@@ -93,7 +93,7 @@ defmodule BastionWeb.DomainLive.Index do
         <.button
           id="open-domain-create"
           type="button"
-          class="bs-button bs-button-primary"
+          variant="primary"
           phx-click="open_create"
         >
           <.icon name="plus" class="size-4" /> Добавить домен
@@ -119,12 +119,10 @@ defmodule BastionWeb.DomainLive.Index do
               field={@form[:hostname]}
               label="Адрес домена"
               placeholder="pizza.example.com"
+              hint="Введите адрес без https://, порта и пути."
               phx-debounce="300"
               required
             />
-            <p class="mt-1 text-xs bs-infra-muted">
-              Введите адрес без https://, порта и пути.
-            </p>
           </div>
           <div>
             <.input
@@ -158,12 +156,12 @@ defmodule BastionWeb.DomainLive.Index do
             </p>
           </div>
           <div class="bs-infra-actions">
-            <button type="button" class="bs-button" phx-click="close_create">Отмена</button>
-            <button
+            <.button type="button" variant="outline" phx-click="close_create">Отмена</.button>
+            <.button
               type="submit"
-              class="bs-button bs-button-primary"
+              variant="primary"
               phx-disable-with="Добавляем…"
-            >Добавить домен</button>
+            >Добавить домен</.button>
           </div>
         </.form>
       </.infrastructure_dialog>

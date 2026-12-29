@@ -1,6 +1,7 @@
 defmodule BastionWeb.NodeLive.Show do
   use BastionWeb, :live_view
 
+  alias BastionWeb.Shared.Page
   alias Bastion.{Fleet, NodeMaintenance, Nodes}
   alias BastionWeb.NodeLive.Status
   import BastionWeb.Shared.InfrastructureComponents
@@ -32,6 +33,17 @@ defmodule BastionWeb.NodeLive.Show do
   end
 
   @impl true
+  def handle_params(params, _, socket),
+    do:
+      {:noreply,
+       assign(socket, listing: Page.params(params), base: ~p"/nodes/#{socket.assigns.node.id}")}
+
+  @impl true
+  def handle_event(event, params, socket) when event in ["filter", "resize"] do
+    path = Page.change(socket.assigns.base, socket.assigns.listing, event, params)
+    {:noreply, push_patch(socket, to: path, replace: true)}
+  end
+
   def handle_event("toggle_maintenance", %{"enabled" => enabled}, socket) do
     node = socket.assigns.node
 
@@ -184,6 +196,15 @@ defmodule BastionWeb.NodeLive.Show do
 
   @impl true
   def render(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :result,
+        Page.select(assigns.placements, assigns.listing, fn p ->
+          {p.instance.name, p.instance_id}
+        end)
+      )
+
     ~H"""
     <Layouts.app
       flash={@flash}
@@ -198,14 +219,14 @@ defmodule BastionWeb.NodeLive.Show do
             <span class="bs-infra-muted text-sm">Node {@node.version || "—"}</span>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button
+            <.button
               id="prepare-placement-open"
               type="button"
-              class="bs-button bs-button-primary"
+              variant="primary"
               data-open-dialog="prepare-placement-panel"
             >
               Подготовить размещение
-            </button>
+            </.button>
             <.infrastructure_menu id="node-actions" label="Действия с сервером">
               <button type="button" class="bs-menu-item" data-open-dialog="node-installation">Подробности установки</button>
               <button type="button" class="bs-menu-item" data-open-dialog="node-addresses">Публичные IP</button>
@@ -286,14 +307,14 @@ defmodule BastionWeb.NodeLive.Show do
                 @current_operation.status
               )}
             </p>
-            <button
+            <.button
               id="node-operations-open"
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               data-open-dialog="node-operations"
             >
               Операции сервера
-            </button>
+            </.button>
           </div>
         </section>
 
@@ -349,16 +370,18 @@ defmodule BastionWeb.NodeLive.Show do
           <h2 id="node-placements-title" class="bs-infra-section font-semibold">
             Франшизы на сервере
           </h2>
-          <table class="bs-infra-table" data-slot="table">
-            <thead>
-              <tr>
-                <th scope="col">Франшиза</th><th scope="col">Размещение</th><th scope="col">
-                  <span class="sr-only">Действия</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={placement <- @placements} id={"node-placement-#{placement.instance_id}"}>
+          <.data_table
+            id="placements"
+            base={@base}
+            result={@result}
+            empty="Нет размещённых франшиз."
+          >
+            <:heading>
+              <th scope="col">Франшиза</th><th scope="col">Размещение</th><th scope="col">
+                <span class="sr-only">Действия</span>
+              </th>
+            </:heading><:row :let={items}>
+              <tr :for={placement <- items} id={"node-placement-#{placement.instance_id}"}>
                 <td>
                   <.link
                     navigate={~p"/instances/#{placement.instance_id}"}
@@ -418,25 +441,21 @@ defmodule BastionWeb.NodeLive.Show do
                     }
                     return_focus={"placement-actions-#{placement.instance_id}"}
                   >
-                    <button
+                    <.button
                       type="button"
-                      class={[
-                        "bs-button",
-                        if(action == "stop", do: "bs-button-danger", else: "bs-button-primary")
-                      ]}
+                      variant={if action == "stop", do: "danger", else: "primary"}
                       phx-click="command"
                       phx-value-instance-id={placement.instance_id}
                       phx-value-action={action}
                       data-close-dialog
                     >
                       {action_label(action)}
-                    </button>
+                    </.button>
                   </.infrastructure_confirmation>
                 </td>
               </tr>
-            </tbody>
-          </table>
-          <p :if={@placements == []} class="bs-infra-empty">Нет размещённых франшиз.</p>
+            </:row>
+          </.data_table>
         </section>
       </div>
 
@@ -477,20 +496,20 @@ defmodule BastionWeb.NodeLive.Show do
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button
+          <.button
             :if={@can_retry_install}
             type="button"
-            class="bs-button bs-button-primary"
+            variant="primary"
             data-open-dialog="node-retry"
             data-close-dialog
-          >Повторить установку</button>
-          <button
+          >Повторить установку</.button>
+          <.button
             :if={@can_cancel_install}
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             data-open-dialog="node-cancel-install"
             data-close-dialog
-          >Отменить установку</button>
+          >Отменить установку</.button>
         </div>
       </.infrastructure_dialog>
 
@@ -518,10 +537,12 @@ defmodule BastionWeb.NodeLive.Show do
           />
           <.input name="node[password]" value="" type="password" label="Пароль" />
           <.input name="node[private_key]" value="" type="textarea" label="Ключ" />
-          <button
-            class="bs-button bs-button-primary justify-self-end"
+          <.button
+            type="submit"
+            variant="primary"
+            class="justify-self-end"
             phx-disable-with="Запускаем…"
-          >Повторить установку</button>
+          >Повторить установку</.button>
         </.form>
         <.infrastructure_feedback feedback={@form_feedback[:retry]} />
       </.infrastructure_dialog>
@@ -547,10 +568,12 @@ defmodule BastionWeb.NodeLive.Show do
             value={@node.public_ipv6 || ""}
             label="Публичный IPv6"
           />
-          <button
-            class="bs-button bs-button-primary justify-self-end"
+          <.button
+            type="submit"
+            variant="primary"
+            class="justify-self-end"
             phx-disable-with="Сохраняем…"
-          >Сохранить IP</button>
+          >Сохранить IP</.button>
         </.form>
         <.infrastructure_feedback feedback={@form_feedback[:addresses]} />
       </.infrastructure_dialog>
@@ -583,11 +606,13 @@ defmodule BastionWeb.NodeLive.Show do
           />
           <.input name="placement[site_host]" value="" label="Адрес сайта" />
           <.input name="placement[api_host]" value="" label="Адрес API" />
-          <button
-            class="bs-button bs-button-primary justify-self-end"
+          <.button
+            type="submit"
+            variant="primary"
+            class="justify-self-end"
             disabled={@node.maintenance}
             phx-disable-with="Готовим…"
-          >Подготовить</button>
+          >Подготовить</.button>
         </.form>
         <p :if={@created_instance_id} class="text-sm">
           ID подготовленной франшизы: <code class="select-all">{@created_instance_id}</code>
@@ -605,13 +630,13 @@ defmodule BastionWeb.NodeLive.Show do
         }
         return_focus="node-actions"
       >
-        <button
+        <.button
           type="button"
-          class="bs-button bs-button-primary"
+          variant="primary"
           phx-click="toggle_maintenance"
           phx-value-enabled={to_string(!@node.maintenance)}
           data-close-dialog
-        >Подтвердить</button>
+        >Подтвердить</.button>
       </.infrastructure_confirmation>
 
       <.infrastructure_confirmation
@@ -621,12 +646,12 @@ defmodule BastionWeb.NodeLive.Show do
         description="Bastion перестанет ожидать текущую установку. Повторить подключение можно из карточки сервера."
         return_focus="node-actions"
       >
-        <button
+        <.button
           type="button"
-          class="bs-button bs-button-danger"
+          variant="danger"
           phx-click="cancel_stalled_install"
           data-close-dialog
-        >Отменить установку</button>
+        >Отменить установку</.button>
       </.infrastructure_confirmation>
 
       <.infrastructure_dialog
@@ -639,15 +664,15 @@ defmodule BastionWeb.NodeLive.Show do
           <code class="block break-all select-all">{@registration_token}</code>
         </div>
         <div class="bs-infra-actions mt-4">
-          <button type="button" class="bs-button bs-button-outline" data-close-dialog>Закрыть</button>
-          <button
+          <.button type="button" variant="outline" data-close-dialog>Закрыть</.button>
+          <.button
             type="button"
-            class="bs-button bs-button-primary"
+            variant="primary"
             phx-click="reset_registration"
             phx-disable-with="Создаём…"
           >
             {if @registration_token, do: "Заменить токен", else: "Создать токен"}
-          </button>
+          </.button>
         </div>
         <.infrastructure_feedback feedback={@form_feedback[:registration]} />
       </.infrastructure_dialog>
@@ -658,7 +683,7 @@ defmodule BastionWeb.NodeLive.Show do
         description="Текущее подключение будет разорвано. Для возвращения сервера в Bastion потребуется новая регистрация."
         return_focus="node-actions"
       >
-        <button type="button" class="bs-button bs-button-danger" phx-click="revoke" data-close-dialog>Отозвать доступ</button>
+        <.button type="button" variant="danger" phx-click="revoke" data-close-dialog>Отозвать доступ</.button>
       </.infrastructure_confirmation>
 
       <.infrastructure_dialog

@@ -1,6 +1,7 @@
 defmodule BastionWeb.NodeLive.Index do
   use BastionWeb, :live_view
 
+  alias BastionWeb.Shared.Page
   alias Bastion.{Fleet, Nodes}
   alias Bastion.Nodes.SshInstaller
   alias BastionWeb.NodeLive.Status
@@ -35,6 +36,15 @@ defmodule BastionWeb.NodeLive.Index do
   end
 
   @impl true
+  def handle_params(params, _, socket),
+    do: {:noreply, assign(socket, listing: Page.params(params), base: ~p"/nodes")}
+
+  @impl true
+  def handle_event(event, params, socket) when event in ["filter", "resize"] do
+    path = Page.change(socket.assigns.base, socket.assigns.listing, event, params)
+    {:noreply, push_patch(socket, to: path, replace: true)}
+  end
+
   def handle_event("open_install", _, socket) do
     {:noreply,
      assign(socket,
@@ -214,6 +224,13 @@ defmodule BastionWeb.NodeLive.Index do
 
   @impl true
   def render(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :result,
+        Page.select(assigns.rows, assigns.listing, fn {node, _, _, _} -> {node.name, node.id} end)
+      )
+
     ~H"""
     <Layouts.app
       flash={@flash}
@@ -225,7 +242,7 @@ defmodule BastionWeb.NodeLive.Index do
         <.button
           id="open-install-node"
           type="button"
-          class="bs-button bs-button-primary"
+          variant="primary"
           phx-click="open_install"
         >
           <.icon name="plus" class="size-4" /> Подключить<span class="hidden sm:inline">сервер</span>
@@ -237,7 +254,7 @@ defmodule BastionWeb.NodeLive.Index do
           <.button
             id="toggle-manual-registration"
             type="button"
-            class="bs-icon-button bs-button-outline"
+            variant="icon"
             phx-click="toggle_manual"
             aria-label="Ручная регистрация"
             title="Ручная регистрация"
@@ -304,30 +321,30 @@ defmodule BastionWeb.NodeLive.Index do
               Нужны права на установку пакетов и запуск systemd-службы.
             </p>
             <div class="flex flex-wrap gap-2" role="group" aria-label="Способ входа">
-              <button
+              <.button
                 type="button"
-                class={
+                variant={
                   if(@auth_method == "password",
-                    do: "bs-button bs-button-primary",
-                    else: "bs-button bs-button-outline"
+                    do: "primary",
+                    else: "outline"
                   )
                 }
                 aria-pressed={@auth_method == "password"}
                 phx-click="auth_method"
                 phx-value-method="password"
-              >По паролю</button>
-              <button
+              >По паролю</.button>
+              <.button
                 type="button"
-                class={
+                variant={
                   if(@auth_method == "key",
-                    do: "bs-button bs-button-primary",
-                    else: "bs-button bs-button-outline"
+                    do: "primary",
+                    else: "outline"
                   )
                 }
                 aria-pressed={@auth_method == "key"}
                 phx-click="auth_method"
                 phx-value-method="key"
-              >По SSH-ключу</button>
+              >По SSH-ключу</.button>
             </div>
             <.input
               :if={@auth_method == "password"}
@@ -358,18 +375,18 @@ defmodule BastionWeb.NodeLive.Index do
             <p class="text-xs bs-infra-muted">Пример формата SHA256:…</p>
           </div>
           <div class="bs-infra-actions">
-            <button type="button" class="bs-button" phx-click="close_install">Отмена</button>
-            <button
+            <.button type="button" variant="outline" phx-click="close_install">Отмена</.button>
+            <.button
               :if={@wizard_step > 1}
               type="button"
-              class="bs-button bs-button-outline"
+              variant="outline"
               phx-click="previous_install"
-            >Назад</button>
-            <button
+            >Назад</.button>
+            <.button
               type="submit"
-              class="bs-button bs-button-primary"
+              variant="primary"
               phx-disable-with="Проверяем…"
-            >Далее</button>
+            >Далее</.button>
           </div>
         </.form>
         <div :if={@wizard_step == 4} class="bs-infra-form">
@@ -384,32 +401,34 @@ defmodule BastionWeb.NodeLive.Index do
             Bastion проверит SSH, установит Node, дождётся регистрации и проверки инфраструктуры.
           </p>
           <div class="bs-infra-actions">
-            <button type="button" class="bs-button" phx-click="close_install">Отмена</button>
-            <button type="button" class="bs-button bs-button-outline" phx-click="previous_install">Назад</button>
-            <button
+            <.button type="button" variant="outline" phx-click="close_install">Отмена</.button>
+            <.button type="button" variant="outline" phx-click="previous_install">Назад</.button>
+            <.button
               id="install-node"
               type="button"
-              class="bs-button bs-button-primary"
+              variant="primary"
               phx-click="install"
               phx-disable-with="Подключаем…"
               disabled={@submitting?}
-            >Подключить</button>
+            >Подключить</.button>
           </div>
         </div>
       </.infrastructure_dialog>
 
       <div class="bs-infra-card">
-        <table class="bs-infra-table" data-slot="table" id="nodes">
-          <thead>
-            <tr>
-              <th scope="col">Сервер</th>
-              <th scope="col">Связь и готовность</th>
-              <th scope="col">Ресурсы</th>
-              <th scope="col">Установка</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={{node, connection, readiness, resources} <- @rows} id={"node-#{node.id}"}>
+        <.data_table
+          id="nodes"
+          base={@base}
+          result={@result}
+          empty="Ноды пока не добавлены."
+        >
+          <:heading>
+            <th scope="col">Сервер</th>
+            <th scope="col">Связь и готовность</th>
+            <th scope="col">Ресурсы</th>
+            <th scope="col">Установка</th>
+          </:heading><:row :let={items}>
+            <tr :for={{node, connection, readiness, resources} <- items} id={"node-#{node.id}"}>
               <td>
                 <.link navigate={~p"/nodes/#{node.id}"} class="bs-link font-semibold">{node.name}</.link>
                 <p :if={node.version} class="bs-infra-muted text-xs">Node {node.version}</p>
@@ -459,9 +478,8 @@ defmodule BastionWeb.NodeLive.Index do
                 </.link>
               </td>
             </tr>
-          </tbody>
-        </table>
-        <p :if={@rows == []} class="bs-infra-empty">Ноды пока не добавлены.</p>
+          </:row>
+        </.data_table>
       </div>
 
       <.infrastructure_dialog
@@ -475,7 +493,7 @@ defmodule BastionWeb.NodeLive.Index do
         <.form for={%{}} as={:node} id="manual-node-form" phx-submit="create" class="bs-infra-form">
           <.input name="node[name]" value="" label="Название сервера" required />
           <div class="bs-infra-actions">
-            <button class="bs-button bs-button-primary" phx-disable-with="Создаём…">Создать токен</button>
+            <.button type="submit" variant="primary" phx-disable-with="Создаём…">Создать токен</.button>
           </div>
         </.form>
         <.infrastructure_feedback feedback={@manual_error} />

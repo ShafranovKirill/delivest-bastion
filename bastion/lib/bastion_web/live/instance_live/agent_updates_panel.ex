@@ -32,22 +32,22 @@ defmodule BastionWeb.InstanceLive.AgentUpdatesPanel do
               class="bs-link ml-2 underline"
             >Что изменилось</a>
             <span :if={@latest_loading?} class="bs-spinner"></span>
-            <button
+            <.button
               :if={@latest_error?}
               id="refresh-latest"
               type="button"
-              class="bs-button bs-link"
+              variant="outline"
               phx-click="refresh_latest"
-            >Повторить проверку</button>
+            >Повторить проверку</.button>
             <p :if={@latest_error?} class="bs-status-warning">
               Не удалось проверить релизы GitHub.
             </p>
           </div>
           <.form for={@release_form} id="release-form" phx-submit="install_release">
-            <button
+            <.button
               id="instance-update"
               type="submit"
-              class="bs-button bs-button-primary"
+              variant="primary"
               disabled={
                 is_nil(@latest_release) || @latest_loading? ||
                   !Releases.newer?(
@@ -64,7 +64,7 @@ defmodule BastionWeb.InstanceLive.AgentUpdatesPanel do
                 @latest_error? -> "Обновление недоступно"
                 true -> "Проверяем версию"
               end}
-            </button>
+            </.button>
           </.form>
           <p
             :if={
@@ -90,14 +90,14 @@ defmodule BastionWeb.InstanceLive.AgentUpdatesPanel do
           </p>
         </div>
       </div>
-      <button
+      <.button
         id="release-details-open"
         type="button"
-        class="bs-button bs-button-outline"
+        variant="outline"
         data-open-dialog="release-details"
       >
         Подробности версии
-      </button>
+      </.button>
       <.infrastructure_dialog
         id="release-details"
         title="Подробности версии"
