@@ -171,6 +171,12 @@ defmodule Bastion.ManagedSnapshotsTest do
     test_pid = self()
 
     Req.Test.stub(Bastion.Http, fn
+      %{request_path: "/backups"} = conn ->
+        Plug.Conn.send_resp(conn, 200, "")
+
+      %{method: "HEAD"} = conn ->
+        Plug.Conn.send_resp(conn, 200, "")
+
       %{method: "DELETE"} = conn ->
         send(test_pid, {:deleted, conn.request_path})
         Plug.Conn.send_resp(conn, 204, "")
@@ -194,6 +200,7 @@ defmodule Bastion.ManagedSnapshotsTest do
         instance_id: instance_id,
         instance_name: "Pilot",
         key: "managed/test.enc",
+        storage_profile_id: local_profile(),
         node_operation_id: operation.id
       })
 
@@ -206,7 +213,7 @@ defmodule Bastion.ManagedSnapshotsTest do
       assert is_binary(saved.checksum)
       assert_receive {:stored, ciphertext}
       refute ciphertext =~ "first"
-      assert_receive {:deleted, "/offsite/managed/predecessor.enc"}
+      assert_receive {:deleted, "/backups/managed/predecessor.enc"}
       assert Repo.get!(Snapshot, old.id).status == "obsolete"
 
       assert {:ok, repeated} = ManagedSnapshots.store(saved, first)
@@ -243,6 +250,7 @@ defmodule Bastion.ManagedSnapshotsTest do
         instance_id: instance_id,
         instance_name: "Pilot",
         key: "managed/new-full.enc",
+        storage_profile_id: local_profile(),
         node_operation_id: operation.id
       })
 
@@ -275,9 +283,9 @@ defmodule Bastion.ManagedSnapshotsTest do
 
     assert {:ok, saved} = ManagedSnapshots.store(snapshot, original)
     assert saved.status == "ok"
-    assert saved.error == "не удалось очистить прежние копии"
+    assert saved.error =~ "временный сбой"
     assert_receive {"PUT", _}
-    assert_receive {"DELETE", "/offsite/managed/old-full.enc"}
+    assert_receive {"DELETE", "/backups/managed/old-full.enc"}
     assert Repo.get!(Snapshot, old.id).status == "ok"
 
     Req.Test.stub(Bastion.Http, fn conn ->
@@ -290,7 +298,7 @@ defmodule Bastion.ManagedSnapshotsTest do
                args: %{"prune_instance_id" => instance_id}
              })
 
-    assert_receive {"DELETE", "/offsite/managed/old-full.enc"}
+    assert_receive {"DELETE", "/backups/managed/old-full.enc"}
     assert Repo.get!(Snapshot, old.id).status == "obsolete"
     assert Repo.get!(Snapshot, dump.id).status == "ok"
 
@@ -501,7 +509,7 @@ defmodule Bastion.ManagedSnapshotsTest do
     assert {:ok, checked} =
              ManagedSnapshots.confirm_restore(fresh.id, "owner", "isolated drill #99")
 
-    assert checked.error == "не удалось очистить прежние копии"
+    assert checked.error =~ "временный сбой"
     assert Repo.get!(Snapshot, old.id).status == "ok"
 
     assert {:error, :newer_restore_verified} =
@@ -583,6 +591,126 @@ defmodule Bastion.ManagedSnapshotsTest do
      }), 0}
   end
 
+  defp local_profile, do: Repo.insert!(%BackupStorage{mode: "local"}).id
+
+  test "four December legacy copies and November orphan jobs remain untouched" do
+    Application.delete_env(:bastion, :offsite_storage)
+    node = ready_node()
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      assert conn.method == "HEAD"
+      assert String.starts_with?(conn.request_path, "/backups/")
+      Plug.Conn.send_resp(conn, 200, "")
+    end)
+
+    ids =
+      for i <- 1..4 do
+        id = Ecto.UUID.generate()
+        {:ok, _} = Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot#{i}", 18080 + i)
+        old = stored_full(id, "legacy#{i}", ~U[2026-12-04 00:00:00.000000Z])
+        old |> Ecto.Changeset.change(storage_profile_id: nil) |> Repo.update!()
+        fresh = stored_full(id, "latest#{i}", ~U[2026-12-29 00:00:00.000000Z])
+
+        Repo.insert!(%Oban.Job{
+          worker: "Bastion.ManagedInstances.FinalizeWorker",
+          queue: "default",
+          state: "available",
+          args: %{"operation_id" => Ecto.UUID.generate()},
+          inserted_at: ~U[2026-11-29 00:00:00.000000Z]
+        })
+
+        assert {:cancel, :legacy} = prune_job(id)
+        assert Repo.get!(Snapshot, old.id).status == "ok"
+        assert Repo.get!(Snapshot, fresh.id).error =~ "профиля"
+        fresh.storage_profile_id
+      end
+
+    free = Map.new(ids, &{&1, 50})
+    report = ManagedSnapshots.Audit.report(free)
+    assert length(report.legacy) == 4
+    assert length(report.jobs) == 4
+    assert Enum.all?(report.jobs, &(&1.decision == :orphan and &1.target_queue == "provisioning"))
+    assert Enum.all?(report.capacity, &(&1.state == :low))
+
+    Application.put_env(:bastion, :offsite_storage,
+      url: "https://other.test",
+      bucket: "other",
+      access_key: "test",
+      secret_key: "test"
+    )
+
+    for s <- report.legacy, do: assert({:cancel, :legacy} == prune_job(s.instance_id))
+    assert report == ManagedSnapshots.Audit.report(free)
+    assert Repo.aggregate(Oban.Job, :count) == 4
+  end
+
+  test "a second finalizer in provisioning blocks replay even when completed" do
+    node = ready_node()
+    id = Ecto.UUID.generate()
+    {:ok, _} = Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot", 18080)
+
+    {:ok, op} =
+      Nodes.queue_deferred(id, "backup", "owner", %{"backup_id" => Ecto.UUID.generate()})
+
+    for {queue, state} <- [{"default", "available"}, {"provisioning", "completed"}] do
+      Repo.insert!(%Oban.Job{
+        worker: "Bastion.ManagedInstances.FinalizeWorker",
+        queue: queue,
+        state: state,
+        args: %{"operation_id" => op.id}
+      })
+    end
+
+    assert %{jobs: [%{duplicate: true, decision: :check_duplicate}]} =
+             ManagedSnapshots.Audit.report()
+
+    assert Repo.get!(Nodes.Operation, op.id).status == op.status
+    assert Repo.aggregate(Oban.Job, :count) == 2
+  end
+
+  test "hold, missing latest, denied delete, temporary failure and already absent predecessor" do
+    node = ready_node()
+    id = Ecto.UUID.generate()
+    {:ok, _} = Nodes.prepare_instance(node.id, id, "Pilot", %{}, "pilot", 18080)
+    old = stored_full(id, "prior", DateTime.add(DateTime.utc_now(), -3600))
+    fresh = stored_full(id, "current", DateTime.utc_now())
+    op = Repo.get!(Nodes.Operation, old.node_operation_id)
+    op |> Ecto.Changeset.change(status: "running") |> Repo.update!()
+
+    Req.Test.stub(Bastion.Http, fn conn ->
+      assert conn.method == "HEAD"
+      Plug.Conn.send_resp(conn, 200, "")
+    end)
+
+    assert {:cancel, :held} = prune_job(id)
+    Repo.get!(Nodes.Operation, op.id) |> Ecto.Changeset.change(status: "ok") |> Repo.update!()
+
+    for {head, delete, result} <- [
+          {404, nil, {:cancel, :missing}},
+          {200, 403, {:cancel, :access}},
+          {200, 503, {:error, :snapshot_cleanup_temporary}},
+          {200, 404, :ok}
+        ] do
+      Req.Test.stub(Bastion.Http, fn
+        %{method: "HEAD", request_path: "/backups/managed/current.enc"} = conn ->
+          Plug.Conn.send_resp(conn, head, "")
+
+        %{method: "DELETE", request_path: "/backups/managed/prior.enc"} = conn ->
+          Plug.Conn.send_resp(conn, delete, "")
+      end)
+
+      assert Repo.get!(Snapshot, old.id).status == "ok"
+      assert prune_job(id) == result
+      assert Repo.get!(Snapshot, fresh.id).status == "ok"
+    end
+
+    assert Repo.get!(Snapshot, old.id).status == "obsolete"
+    assert Repo.get!(Snapshot, fresh.id).error == nil
+  end
+
+  defp prune_job(id),
+    do: Bastion.ManagedSnapshots.Worker.perform(%Oban.Job{args: %{"prune_instance_id" => id}})
+
   defp stored_full(instance_id, label, at) do
     id = Ecto.UUID.generate()
     {:ok, operation} = Nodes.queue_deferred(instance_id, "backup", "owner", %{"backup_id" => id})
@@ -594,6 +722,7 @@ defmodule Bastion.ManagedSnapshotsTest do
       instance_name: "Pilot",
       node_operation_id: operation.id,
       key: "managed/#{label}.enc",
+      storage_profile_id: if(label != "weekly-drill", do: local_profile()),
       status: "ok",
       checksum: String.duplicate("a", 64),
       size: 100,

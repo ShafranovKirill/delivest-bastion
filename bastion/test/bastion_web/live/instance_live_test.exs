@@ -120,6 +120,115 @@ defmodule BastionWeb.InstanceLiveTest do
     assert redirected_to(conn) == ~p"/"
   end
 
+  test "changing the configured admin revokes an open instance page", %{conn: conn} do
+    instance = instance_fixture()
+    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{instance.id}/settings")
+    assert has_element?(view, "#admin-credentials")
+
+    previous = Application.get_env(:bastion, :admin_login)
+    on_exit(fn -> Application.put_env(:bastion, :admin_login, previous) end)
+    Application.put_env(:bastion, :admin_login, "replacement-admin")
+
+    send(view.pid, :tick)
+    assert_redirect(view, ~p"/login")
+
+    assert {:error, {:redirect, %{to: "/login"}}} =
+             Phoenix.LiveViewTest.live(log_in(conn), ~p"/instances/#{instance.id}/settings")
+  end
+
+  test "logout broadcasts disconnect to the current live session", %{conn: conn} do
+    conn =
+      post(conn, ~p"/login", %{"session" => %{"login" => "admin", "password" => "secret"}})
+
+    socket_id = get_session(conn, :live_socket_id)
+    assert is_binary(socket_id)
+    :ok = Phoenix.PubSub.subscribe(Bastion.PubSub, socket_id)
+
+    conn = delete(conn, ~p"/logout")
+    assert redirected_to(conn) == ~p"/login"
+    assert_received %Phoenix.Socket.Broadcast{topic: ^socket_id, event: "disconnect"}
+  end
+
+  test "changing the route to another instance remounts with its own state", %{conn: conn} do
+    first = instance_fixture(%{info: %{"name" => "First private instance"}})
+    second = instance_fixture(%{info: %{"name" => "Second private instance"}})
+    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{first.id}/settings")
+    assert has_element?(view, "#staff-header-page-title", "First private instance")
+
+    destination = ~p"/instances/#{second.id}/settings?#{%{q: "second", operation: "old"}}"
+    render_patch(view, destination)
+    assert_redirect(view, destination)
+
+    {:ok, second_view, _} = live(log_in(conn), destination)
+    assert has_element?(second_view, "#staff-header-page-title", "Second private instance")
+    refute has_element?(second_view, "#staff-header-page-title", "First private instance")
+  end
+
+  test "domain panel rejects a binding from another instance for every action", %{conn: conn} do
+    {:ok, node, _} = Bastion.Nodes.create_node("binding-scope")
+    current_id = Ecto.UUID.generate()
+    other_id = Ecto.UUID.generate()
+
+    {:ok, _} =
+      Bastion.Nodes.prepare_instance(node.id, current_id, "Current", %{}, "current", 20_101)
+
+    {:ok, _} = Bastion.Nodes.prepare_instance(node.id, other_id, "Other", %{}, "other", 20_102)
+
+    {:ok, domain} =
+      Bastion.Domains.create_domain(%{"hostname" => "other.example.org", "dns_mode" => "external"})
+
+    {:ok, foreign} = Bastion.Domains.reserve(domain.id, other_id, "site", true)
+    {:ok, view, _} = live(log_in(conn), ~p"/instances/#{current_id}/settings")
+
+    for action <-
+          ~w(managed_release_domain managed_prepare_domain managed_confirm_browser managed_activate_domain) do
+      render_click(view, action, %{"binding-id" => foreign.id})
+      assert has_element?(view, "[role=alert]", "Адрес не принадлежит франшизе")
+    end
+
+    assert Bastion.Nodes.operations_for(other_id) == []
+  end
+
+  test "late panel messages and release results from the previous selection are ignored" do
+    current_id = Ecto.UUID.generate()
+    previous_id = Ecto.UUID.generate()
+    request = make_ref()
+    environment = BastionWeb.InstanceLive.EnvironmentPanelState.new()
+
+    socket = %Phoenix.LiveView.Socket{
+      assigns: %{
+        instance: %{id: current_id},
+        environment: %{environment | request_id: "old-request"},
+        managed_release_request: request
+      }
+    }
+
+    assert {:noreply, ^socket} =
+             BastionWeb.InstanceLive.Show.handle_info(
+               {:backup_updated, %{instance_id: previous_id}},
+               socket
+             )
+
+    assert {:noreply, ^socket} =
+             BastionWeb.InstanceLive.Show.handle_info(
+               {:snapshot_updated, %{instance_id: previous_id}},
+               socket
+             )
+
+    assert {:noreply, ^socket} =
+             BastionWeb.InstanceLive.Show.handle_info(
+               {:env_loaded, %{id: "old-request", instance_id: previous_id}, "SECRET=old"},
+               socket
+             )
+
+    assert {:noreply, ^socket} =
+             BastionWeb.InstanceLive.Show.handle_async(
+               {:managed_latest, previous_id, request},
+               {:ok, {:ok, %{version: "old"}}},
+               socket
+             )
+  end
+
   test "lists instances with their state and updates live", %{conn: conn} do
     instance = instance_fixture(%{info: %{"name" => "Pizza North"}})
     {:ok, lv, html} = live(log_in(conn), ~p"/instances")

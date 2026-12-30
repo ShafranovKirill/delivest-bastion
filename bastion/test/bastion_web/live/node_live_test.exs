@@ -4,6 +4,57 @@ defmodule BastionWeb.NodeLiveTest do
   import Phoenix.LiveViewTest
   alias Bastion.Nodes
 
+  test "protection metrics render observe state without an apply action", %{conn: conn} do
+    {:ok, node, _} = Nodes.create_node("Protected server")
+
+    metrics = %{
+      "protection" => %{
+        "ssh" => %{"state" => "observe", "active_bans" => nil},
+        "http" => %{
+          "state" => "observe",
+          "active_bans" => 0,
+          "observations" => %{
+            "window_seconds" => 300,
+            "routes" => %{
+              "staff_login" => %{"observed" => 2, "rejected" => 0},
+              "client_otp" => %{"observed" => 1, "rejected" => 0}
+            }
+          }
+        },
+        "bans" => []
+      }
+    }
+
+    assert :ok =
+             Nodes.record_heartbeat(node.id, %{
+               "sample_id" => "protection-ui",
+               "sampled_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+               "version" => "0.5.0",
+               "metrics" => metrics,
+               "instances" => []
+             })
+
+    conn = init_test_session(conn, %{"admin" => "admin"})
+    {:ok, view, html} = live(conn, ~p"/nodes/#{node.id}/metrics")
+    assert html =~ "Защита SSH и HTTP"
+    assert html =~ "Счётчики запросов собраны по всему серверу"
+    assert html =~ "Вход сотрудника"
+    refute has_element?(view, "form[phx-submit='protection_apply']")
+    if path = System.get_env("BASTION_CAPTURE_METRICS_HTML"), do: File.write!(path, html)
+    enforce = put_in(metrics, ["protection", "http", "state"], "enforce")
+
+    assert :ok =
+             Nodes.record_heartbeat(node.id, %{
+               "sample_id" => "protection-ui-2",
+               "sampled_at" => DateTime.utc_now() |> DateTime.to_iso8601(),
+               "version" => "0.5.0",
+               "metrics" => enforce,
+               "instances" => []
+             })
+
+    assert has_element?(view, "form[phx-submit='protection_apply']")
+  end
+
   test "list pagination follows the filtered count and survives refresh", %{conn: conn} do
     for i <- 1..21, do: {:ok, _, _} = Nodes.create_node("Server #{i}")
     conn = init_test_session(conn, %{"admin" => "admin"})

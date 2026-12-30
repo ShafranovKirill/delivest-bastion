@@ -139,7 +139,7 @@ defmodule Bastion.Domains do
          {:ok, addresses} <- expected_addresses(binding.instance_id),
          :ok <- store_expected(binding, addresses),
          :ok <- ownership_confirmed?(binding, nil),
-         :ok <- provision_managed_records(binding, addresses) do
+         :ok <- Bastion.Domains.Publication.provision_managed_records(binding, addresses) do
       :ok
     else
       {:error, :ownership_unconfirmed} ->
@@ -240,7 +240,7 @@ defmodule Bastion.Domains do
          {:ok, addresses} <- expected_addresses(binding.instance_id),
          :ok <- store_expected(binding, addresses),
          :ok <- ownership_confirmed?(binding, proof),
-         :ok <- provision_managed_records(binding, addresses),
+         :ok <- Bastion.Domains.Publication.provision_managed_records(binding, addresses),
          {:ok, observed} <- Bastion.Domains.PublicDNS.check(binding.domain.hostname, addresses),
          {:ok, operation} <- queue_prepare(binding, requested_by, addresses, observed) do
       Nodes.dispatch_operation(operation)
@@ -504,7 +504,7 @@ defmodule Bastion.Domains do
          true <-
            result["released"] == true and result["binding_id"] == binding.id and
              result["hostname"] == binding.domain.hostname,
-         :ok <- remove_owned_records(binding) do
+         :ok <- Bastion.Domains.Publication.remove_owned_records(binding) do
       Repo.transaction(fn ->
         current = Repo.one!(from b in Binding, where: b.id == ^binding.id, lock: "FOR UPDATE")
         if current.active_operation_id != operation.id, do: Repo.rollback(:stale_operation)
@@ -637,61 +637,6 @@ defmodule Bastion.Domains do
   end
 
   defp ownership_confirmed?(_, _), do: {:error, :dns_access_unconfirmed}
-
-  defp provision_managed_records(
-         %Binding{domain: %{dns_mode: "regru", zone: zone, hostname: hostname}} = binding,
-         addresses
-       ) do
-    subdomain = if hostname == zone, do: "@", else: String.trim_trailing(hostname, "." <> zone)
-
-    Enum.reduce_while(addresses, :ok, fn address, _ ->
-      type = if String.contains?(address, ":"), do: "AAAA", else: "A"
-
-      case reg_ru().add(zone, subdomain, type, address) do
-        {:ok, :already_present} ->
-          {:cont, :ok}
-
-        {:ok, _} ->
-          current = Repo.get!(Binding, binding.id)
-          owned = Map.get(current.owned_records, type, []) |> Enum.uniq()
-
-          current
-          |> Ecto.Changeset.change(
-            owned_records: Map.put(current.owned_records, type, Enum.uniq([address | owned]))
-          )
-          |> Repo.update!()
-
-          {:cont, :ok}
-
-        error ->
-          {:halt, error}
-      end
-    end)
-  end
-
-  defp provision_managed_records(_, _), do: :ok
-
-  defp remove_owned_records(%Binding{
-         domain: %{dns_mode: "regru", zone: zone, hostname: hostname},
-         owned_records: owned
-       }) do
-    subdomain = if hostname == zone, do: "@", else: String.trim_trailing(hostname, "." <> zone)
-
-    Enum.reduce_while(owned, :ok, fn {type, values}, _ ->
-      Enum.reduce_while(values, :ok, fn value, _ ->
-        case reg_ru().remove(zone, subdomain, type, value) do
-          {:ok, _} -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-      end)
-      |> case do
-        :ok -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
-  defp remove_owned_records(_), do: :ok
 
   defp reg_ru, do: Application.get_env(:bastion, :domain_reg_ru_adapter, Bastion.Domains.RegRu)
 end

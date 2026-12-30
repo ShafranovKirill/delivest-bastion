@@ -11,11 +11,17 @@ defmodule Bastion.ManagedSnapshots.Worker do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"prune_instance_id" => id}}) do
-    case Bastion.ManagedSnapshots.retry_prune(id) do
-      {:ok, nil} -> :ok
-      {:ok, %{error: nil}} -> :ok
-      {:ok, _snapshot} -> {:error, :snapshot_cleanup_failed}
-      {:error, _reason} = error -> error
+    case Bastion.ManagedSnapshots.prune(id) do
+      {:ok, {_, []}} ->
+        :ok
+
+      {:ok, {_, reasons}} ->
+        if :temporary in reasons,
+          do: {:error, :snapshot_cleanup_temporary},
+          else: {:cancel, hd(reasons)}
+
+      {:error, _reason} = error ->
+        error
     end
   end
 

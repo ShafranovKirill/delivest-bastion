@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequestIdentity, createSession, createTracking, readConfig, submitLead } from '../src/lib/landing-client.mjs';
+import { createLeadDraft, createRequestIdentity, createSession, createTracking, readConfig, submitLead } from '../src/lib/landing-client.mjs';
 
 const id = (() => { let n = 0; return () => `id-${++n}`; })();
 
@@ -148,6 +148,41 @@ test('lead timeout preserves request ID for retry', async () => {
   try { await assert.rejects(submitLead(options)); } finally { clearTimeout(keepAlive); }
   await submitLead(options);
   assert.equal(requests[0].request_id, requests[1].request_id);
+});
+
+test('429 retry keeps the original attribution and ID after the link changes', async () => {
+  const identity = createRequestIdentity(id);
+  let link = 'original';
+  const draft = createLeadDraft(() => ({ session_id: link, dl_ref: link }));
+  const fields = { name: 'Иван', contact: '123456', intent: 'demo', website: '' };
+  const requests = [];
+  const fetcher = async (_url, options) => {
+    requests.push(JSON.parse(options.body));
+    return requests.length === 1
+      ? { ok: false, status: 429 }
+      : { ok: true, json: async () => ({ ok: true, saved: true }) };
+  };
+  const first = draft.prepare(fields);
+  await assert.rejects(submitLead({ payload: first, identity, fetcher }), error => error.status === 429);
+  link = 'replacement';
+  const retry = draft.prepare(fields);
+  assert.strictEqual(retry, first);
+  await submitLead({ payload: retry, identity, fetcher });
+  assert.deepEqual(requests[0], requests[1]);
+  assert.equal(requests[1].dl_ref, 'original');
+  draft.succeeded(retry);
+  assert.equal(draft.prepare(fields).dl_ref, 'replacement');
+});
+
+test('editing during a request preserves the new form draft', async () => {
+  const draft = createLeadDraft(() => ({ session_id: 'first' }));
+  const fields = { name: '', contact: '123456', intent: 'demo', website: '' };
+  const payload = draft.prepare(fields);
+  fields.contact = '654321';
+  assert.equal(draft.unchanged(fields, payload), false);
+  draft.succeeded(payload);
+  assert.equal(fields.contact, '654321');
+  assert.equal(draft.prepare(fields).contact, '654321');
 });
 
 test('events contain only path and flat attribution; failures remain isolated', async () => {

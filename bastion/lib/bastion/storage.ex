@@ -50,6 +50,21 @@ defmodule Bastion.Storage do
     end
   end
 
+  def probe(key, target), do: object_request(:head, key, target)
+  def prune(key, target), do: object_request(:delete, key, target)
+
+  defp object_request(method, key, target) do
+    case Req.request(request(target), method: method, url: object_path(key, target)) do
+      {:ok, %{status: status}} when status in 200..299 -> :ok
+      {:ok, %{status: 404}} -> :missing
+      {:ok, %{status: status}} when status in [408, 425, 429] or status >= 500 -> :temporary
+      {:ok, _} -> :access
+      {:error, _} -> :temporary
+    end
+  rescue
+    _ -> :configuration
+  end
+
   def check(target) do
     key = "connection-check/" <> Ecto.UUID.generate()
     body = :crypto.strong_rand_bytes(32)

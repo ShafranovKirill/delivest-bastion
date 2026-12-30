@@ -3,7 +3,7 @@ defmodule BastionWeb.LandingTest do
   import Ecto.Query
   import Phoenix.LiveViewTest
   alias Bastion.{Landing, Repo}
-  alias Bastion.Landing.{Event, Lead, LeadDelivery, LeadNotification}
+  alias Bastion.Landing.{Event, Lead, LeadDelivery, LeadNotification, Link}
 
   setup do
     previous = Application.get_env(:bastion, :telegram_bot_token)
@@ -185,6 +185,61 @@ defmodule BastionWeb.LandingTest do
 
     assert [%LeadDelivery{chat_id: "42", state: "failed"}] =
              LeadNotification.deliveries(response["lead_id"])
+
+    assert Repo.aggregate(Lead, :count) == 1
+  end
+
+  test "failed delivery keeps the original link snapshot through rename and retry", %{conn: conn} do
+    Application.put_env(:bastion, :telegram_bot_token, "test-bot")
+    assert {:ok, _} = Landing.update_settings(%{"telegram_chat_ids" => ["42"]})
+
+    link =
+      Repo.insert!(
+        Link.change(Link.draft(), %{
+          "name" => "Исходная ссылка",
+          "destination" => "/#contacts",
+          "utm_source" => "telegram",
+          "utm_medium" => "partner",
+          "utm_campaign" => "Исходная кампания",
+          "placement" => "Пост"
+        })
+      )
+
+    attrs = Map.put(lead(), "dl_ref", link.code)
+    response = conn |> post("/api/landing/leads", attrs) |> json_response(202)
+    [job] = jobs()
+    Req.Test.stub(Bastion.Http, &Req.Test.json(&1, %{"ok" => false}))
+    assert {:error, {:telegram_rejected, 200}} = LeadNotification.perform(job)
+
+    link
+    |> Link.change(%{
+      "name" => "Новая ссылка",
+      "utm_source" => "telegram",
+      "utm_medium" => "partner",
+      "utm_campaign" => "Новая кампания"
+    })
+    |> Repo.update!()
+
+    assert conn |> post("/api/landing/leads", attrs) |> json_response(202) == response
+    assert Repo.aggregate(Lead, :count) == 1
+    assert length(jobs()) == 1
+
+    saved = Repo.get!(Lead, response["lead_id"])
+    assert saved.snapshot["link_name"] == "Исходная ссылка"
+    assert saved.snapshot["campaign"] == "Исходная кампания"
+    [delivery] = LeadNotification.deliveries(saved.id)
+    assert {:ok, _} = LeadNotification.retry(saved.id, delivery.id)
+    assert length(jobs()) == 2
+
+    Req.Test.stub(
+      Bastion.Http,
+      &Req.Test.json(&1, %{"ok" => true, "result" => %{"message_id" => 19}})
+    )
+
+    assert :ok = LeadNotification.perform(List.last(jobs()))
+
+    assert [%LeadDelivery{state: "delivered", telegram_message_id: 19}] =
+             LeadNotification.deliveries(saved.id)
 
     assert Repo.aggregate(Lead, :count) == 1
   end
