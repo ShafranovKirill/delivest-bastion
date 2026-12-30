@@ -41,12 +41,20 @@ defmodule BastionWeb.AthenaProtocolTest do
       assert payload.protocol_version == 1
       ref = push(joined, "unknown_event", %{})
       assert_reply ref, :error, %{reason: "unknown_event"}
-      ref = push(joined, "command_ack", %{"operation_id" => operation.id})
+
+      # The first delivery is interrupted before the ACK reaches Bastion.
+      Process.unlink(joined.channel_pid)
+      assert :ok = close(joined)
+      assert %Operation{status: "pending", acknowledged_at: nil} = Repo.reload!(operation)
+      {:ok, _, before_ack} = subscribe_and_join(socket, topic, %{"protocol_version" => 1, "capabilities" => node_caps})
+      assert_push "command", first_replay
+      assert first_replay == payload
+      ref = push(before_ack, "command_ack", %{"operation_id" => operation.id})
       assert_reply ref, :ok
       assert %Operation{status: "running"} = Repo.reload!(operation)
 
-      Process.unlink(joined.channel_pid)
-      assert :ok = close(joined)
+      Process.unlink(before_ack.channel_pid)
+      assert :ok = close(before_ack)
       {:ok, _, rejoined} = subscribe_and_join(socket, topic, %{"protocol_version" => 1, "capabilities" => node_caps})
       assert_push "command", replay
       assert replay.operation_id == operation.id
