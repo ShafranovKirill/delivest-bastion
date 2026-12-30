@@ -10,7 +10,10 @@ defmodule BastionWeb.NodeChannel do
       send(self(), :after_join)
 
       caps =
-        Enum.filter(~w(mobile_registry_v1 ping_v1), &(&1 in List.wrap(params["capabilities"])))
+        Enum.filter(
+          ~w(mobile_registry_v1 ping_v1 protection_http_apply_v1 protection_http_revoke_v1),
+          &(&1 in List.wrap(params["capabilities"]))
+        )
 
       mobile? = "mobile_registry_v1" in caps
       Bastion.Checks.Ping.attach(node_id, socket.assigns.credential_revision, "ping_v1" in caps)
@@ -20,7 +23,10 @@ defmodule BastionWeb.NodeChannel do
          capabilities: caps,
          mobile_registry_generations:
            if(mobile?, do: MobileRegistry.generations_for_node(node_id), else: %{})
-       }, Phoenix.Socket.assign(socket, :mobile_registry?, mobile?)}
+       },
+       socket
+       |> Phoenix.Socket.assign(:mobile_registry?, mobile?)
+       |> Phoenix.Socket.assign(:capabilities, caps)}
     else
       {:error, %{reason: "unauthorized"}}
     end
@@ -43,7 +49,8 @@ defmodule BastionWeb.NodeChannel do
       Nodes.subscribe_commands(socket.assigns.node_id)
 
       for operation <- Nodes.pending_operations(socket.assigns.node_id) do
-        push(socket, "command", Nodes.command_payload(operation))
+        if supported?(socket, operation),
+          do: push(socket, "command", Nodes.command_payload(operation))
       end
     end
 
@@ -51,7 +58,7 @@ defmodule BastionWeb.NodeChannel do
   end
 
   def handle_info({:push_operation, operation}, socket) do
-    if authorized?(socket) and Nodes.deliverable?(operation),
+    if authorized?(socket) and Nodes.deliverable?(operation) and supported?(socket, operation),
       do: push(socket, "command", Nodes.command_payload(operation))
 
     {:noreply, socket}
@@ -146,6 +153,14 @@ defmodule BastionWeb.NodeChannel do
   end
 
   def handle_in(_, _, socket), do: {:reply, {:error, %{reason: "unknown_event"}}, socket}
+
+  defp supported?(socket, %{action: action, requested_by: requested_by})
+       when action in ~w(protection_http_apply_v1 protection_http_revoke_v1),
+       do:
+         action in (socket.assigns[:capabilities] || []) and
+           BastionWeb.Auth.current_admin?(requested_by)
+
+  defp supported?(_, _), do: true
 
   defp authorized?(socket), do: authorize(socket) == :ok
 

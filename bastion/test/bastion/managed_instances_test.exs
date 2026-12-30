@@ -13,7 +13,7 @@ defmodule Bastion.ManagedInstancesTest do
 
     on_exit(fn ->
       Enum.each(
-        ~w(domain_dns_resolver domain_reg_ru_adapter test_domain_addresses test_domain_txt test_dns_pid test_dns_fail_add test_dns_existing test_authoritative_addresses test_public_dns_status)a,
+        ~w(domain_dns_resolver domain_reg_ru_adapter test_domain_addresses test_domain_txt test_dns_pid test_dns_fail_add test_dns_uncertain_add test_dns_existing test_authoritative_addresses test_public_dns_status)a,
         &Application.delete_env(:bastion, &1)
       )
     end)
@@ -128,6 +128,59 @@ defmodule Bastion.ManagedInstancesTest do
     assert Nodes.placement_for(id)
     assert length(ManagedInstances.bindings(id)) == 3
     assert {:error, :not_cancellable} = ManagedInstances.cancel_create(id, "admin")
+  end
+
+  test "DNS advancement and cancellation share the creation operation lock" do
+    node = ready_node("locked-dns")
+    id = Ecto.UUID.generate()
+
+    assert {:ok, operation, _} =
+             ManagedInstances.create(
+               %{
+                 "instance_id" => id,
+                 "node_id" => node.id,
+                 "name" => "Cafe",
+                 "short_name" => "locked-cafe"
+               },
+               "owner"
+             )
+
+    parent = self()
+
+    holder =
+      start_supervised!(
+        {Task,
+         fn ->
+           Bastion.ManagedInstances.OperationLock.with_lock(operation.id, fn ->
+             send(parent, :dns_lock_held)
+
+             receive do
+               :release_dns_lock -> :ok
+             end
+           end)
+         end},
+        id: :dns_lock_holder
+      )
+
+    assert_receive :dns_lock_held
+
+    start_supervised!(
+      {Task, fn -> send(parent, {:advanced, ManagedInstances.advance(operation.id)}) end},
+      id: :advance_dns_task
+    )
+
+    start_supervised!(
+      {Task, fn -> send(parent, {:cancelled, ManagedInstances.cancel_create(id, "admin")}) end},
+      id: :cancel_dns_task
+    )
+
+    refute_receive {:advanced, _}, 100
+    refute_receive {:cancelled, _}, 100
+    send(holder, :release_dns_lock)
+    assert_receive {:advanced, _}, 2_000
+    assert_receive {:cancelled, _}, 2_000
+    assert length(Nodes.operations_for(id)) == 1
+    assert Repo.aggregate(from(p in Nodes.Placement, where: p.instance_id == ^id), :count) == 1
   end
 
   test "cancellation refuses creation already eligible for agent dispatch" do
@@ -543,6 +596,7 @@ defmodule Bastion.ManagedInstancesTest do
     id = Ecto.UUID.generate()
     attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
     assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+    placement = Nodes.placement_for(id)
 
     assert {:error, :provider_unavailable} = ManagedInstances.advance(operation.id)
     assert_receive {:dns_zone_checked, "delivest.ru"}
@@ -556,6 +610,40 @@ defmodule Bastion.ManagedInstancesTest do
     refute_receive {:dns_zone_checked, _}
     assert Repo.get!(Operation, operation.id).status == "pending"
     assert length(ManagedInstances.bindings(id)) == 3
+    assert Nodes.placement_for(id).id == placement.id
+    assert Nodes.placement_for(id).revision == placement.revision
+    assert length(Nodes.operations_for(id)) == 1
+    assert {:ok, %Operation{id: same_id}, nil} = ManagedInstances.create(attrs, "owner")
+    assert same_id == operation.id
+    assert Repo.aggregate(from(p in Nodes.Placement, where: p.instance_id == ^id), :count) == 1
+  end
+
+  test "uncertain DNS write replays on the same reservation without claiming existing records" do
+    record = {"delivest.ru", "cafe", "A", "8.8.8.8"}
+    Application.put_env(:bastion, :test_dns_uncertain_add, record)
+    node = ready_node("uncertain-dns")
+    id = Ecto.UUID.generate()
+    attrs = %{"node_id" => node.id, "name" => "Cafe", "short_name" => "cafe", "instance_id" => id}
+    assert {:ok, operation, _} = ManagedInstances.create(attrs, "owner")
+    placement = Nodes.placement_for(id)
+    site_binding_id = operation.args["site_binding_id"]
+
+    assert {:error, :write_outcome_uncertain} = ManagedInstances.advance(operation.id)
+    binding = Repo.get!(Bastion.Domains.Binding, site_binding_id)
+    assert binding.expected_records == %{"addresses" => ["8.8.8.8"]}
+    assert binding.owned_records == %{}
+    assert Repo.get!(Operation, operation.id).progress["stage"] == "dns_error"
+
+    assert :ok = ManagedInstances.advance(operation.id)
+    binding = Repo.get!(Bastion.Domains.Binding, site_binding_id)
+    assert binding.expected_records == %{"addresses" => ["8.8.8.8"]}
+    assert binding.owned_records == %{}
+    assert Repo.get!(Operation, operation.id).status == "pending"
+    assert {:ok, %Operation{id: same_id}, nil} = ManagedInstances.create(attrs, "owner")
+    assert same_id == operation.id
+    assert Nodes.placement_for(id).id == placement.id
+    assert Repo.aggregate(from(p in Nodes.Placement, where: p.instance_id == ^id), :count) == 1
+    assert length(Nodes.operations_for(id)) == 1
   end
 
   test "correct existing record is preserved after confirming zone write access" do

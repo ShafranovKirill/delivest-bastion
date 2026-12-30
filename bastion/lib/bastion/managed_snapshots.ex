@@ -145,22 +145,18 @@ defmodule Bastion.ManagedSnapshots do
   end
 
   defp rotate_after_upload(%Snapshot{kind: "full"} = saved) do
-    case retry_prune(saved.instance_id) do
-      {:ok, %Snapshot{id: id, error: nil} = latest} when id == saved.id ->
-        latest
-
-      {:ok, %Snapshot{error: nil}} ->
-        saved
-
-      result ->
-        %{prune_instance_id: saved.instance_id}
-        |> Bastion.ManagedSnapshots.Worker.new(schedule_in: 60)
-        |> Oban.insert()
-
-        case result do
-          {:ok, %Snapshot{id: id} = latest} when id == saved.id -> latest
-          _ -> saved
+    case prune(saved.instance_id) do
+      {:ok, {latest, reasons}} ->
+        if :temporary in reasons do
+          %{prune_instance_id: saved.instance_id}
+          |> Bastion.ManagedSnapshots.Worker.new(schedule_in: 60)
+          |> Oban.insert()
         end
+
+        if latest && latest.id == saved.id, do: latest, else: saved
+
+      _ ->
+        saved
     end
   end
 
@@ -480,53 +476,106 @@ defmodule Bastion.ManagedSnapshots do
   def confirm_restore(_, _, _), do: {:error, :restore_evidence_required}
 
   def retry_prune(instance_id) do
+    with {:ok, {latest, _}} <- prune(instance_id), do: {:ok, latest}
+  end
+
+  @messages %{
+    legacy: "нет подтверждённого профиля хранилища",
+    configuration: "профиль хранилища недоступен",
+    held: "копия используется операцией",
+    access: "нет доступа к объекту",
+    temporary: "временный сбой хранилища",
+    missing: "последняя копия отсутствует",
+    conflict: "ключ объекта используется повторно"
+  }
+
+  def prune(instance_id) do
     Repo.transaction(
       fn ->
         Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", [instance_id])
 
         case instance_id |> successful_snapshots("full") |> Repo.all() do
           [snapshot | predecessors] ->
-            failures = prune_predecessors(predecessors)
-            error = if failures == 0, do: nil, else: "не удалось очистить прежние копии"
+            reasons = cleanup(snapshot, predecessors) |> Enum.uniq()
 
-            snapshot
-            |> Ecto.Changeset.change(error: error)
-            |> Repo.update!()
+            error =
+              if reasons != [],
+                do:
+                  "Очистка отложена — " <>
+                    Enum.map_join(reasons, ", ", &Map.fetch!(@messages, &1))
+
+            {snapshot |> Ecto.Changeset.change(error: error) |> Repo.update!(), reasons}
 
           [] ->
-            nil
+            {nil, []}
         end
       end,
       timeout: 900_000
     )
   end
 
-  defp prune_predecessors(predecessors) do
-    Enum.reduce(predecessors, 0, fn old, failures ->
-      active_use =
-        Repo.exists?(
-          from o in Operation,
-            where:
-              o.instance_id == ^old.instance_id and
-                o.status in ~w(pending running waiting_external unknown) and
-                fragment(
-                  "?->>'backup_id' = ? OR ?->>'snapshot_id' = ?",
-                  o.args,
-                  ^old.id,
-                  o.args,
-                  ^old.id
-                )
-        )
+  defp cleanup(_, []), do: []
 
-      with false <- active_use,
-           {:ok, target} <- storage_target(old.storage_profile_id),
-           :ok <- Storage.delete(old.key, target) do
-        old |> Ecto.Changeset.change(status: "obsolete") |> Repo.update!()
-        failures
-      else
-        _ -> failures + 1
-      end
-    end)
+  defp cleanup(latest, older) do
+    case availability(latest) do
+      :ok -> Enum.map(older, &remove_old/1) |> Enum.reject(&(&1 == :ok))
+      reason -> [reason]
+    end
+  end
+
+  def availability(snapshot) do
+    with {:ok, target} <- pinned_target(snapshot), do: Storage.probe(snapshot.key, target)
+  end
+
+  defp pinned_target(%{storage_profile_id: nil}), do: :legacy
+
+  defp pinned_target(snapshot) do
+    with %BackupStorage{} = profile <- Repo.get(BackupStorage, snapshot.storage_profile_id),
+         {:ok, target} <- storage_target(profile) do
+      {:ok, target}
+    else
+      _ -> :configuration
+    end
+  end
+
+  def held?(old) do
+    Repo.exists?(
+      from o in Operation,
+        where:
+          o.status in ~w(pending running waiting_external unknown) and
+            fragment(
+              "(?->>'backup_id' = ? OR ?->>'snapshot_id' = ?)",
+              o.args,
+              ^old.id,
+              o.args,
+              ^old.id
+            )
+    ) or
+      Repo.exists?(
+        from j in Oban.Job,
+          where:
+            j.state in ~w(available scheduled executing retryable) and
+              fragment("?->>'snapshot_id' = ?", j.args, ^old.id)
+      )
+  end
+
+  defp remove_old(old) do
+    with false <- held?(old),
+         {:ok, target} <- pinned_target(old),
+         :ok <- unique_key(old),
+         result when result in [:ok, :missing] <- Storage.prune(old.key, target) do
+      old |> Ecto.Changeset.change(status: "obsolete") |> Repo.update!()
+      :ok
+    else
+      true -> :held
+      reason -> reason
+    end
+  end
+
+  defp unique_key(old) do
+    if Repo.exists?(from s in Snapshot, where: s.key == ^old.key and s.id != ^old.id),
+      do: :conflict,
+      else: :ok
   end
 
   def fail_stale do

@@ -25,8 +25,6 @@ defmodule BastionWeb.InstanceLive.Show do
     ManagedSnapshots,
     Nodes,
     ManagedInstances,
-    ManagedUpdates,
-    Domains,
     MobileRegistry
   }
 
@@ -82,6 +80,7 @@ defmodule BastionWeb.InstanceLive.Show do
            latest_release: nil,
            latest_loading?: false,
            latest_error?: false,
+           managed_release_request: nil,
            maintenance_open?: false,
            metrics_period: :day,
            client_form:
@@ -102,6 +101,13 @@ defmodule BastionWeb.InstanceLive.Show do
   end
 
   @impl true
+  def handle_params(%{"id" => id}, uri, %{assigns: %{instance: %{id: current_id}}} = socket)
+      when id != current_id do
+    %{path: path, query: query} = URI.parse(uri)
+    destination = path <> if(is_binary(query), do: "?" <> query, else: "")
+    {:noreply, push_navigate(socket, to: destination)}
+  end
+
   def handle_params(params, _uri, socket) do
     tabs = tabs_for(socket.assigns.instance)
 
@@ -332,29 +338,8 @@ defmodule BastionWeb.InstanceLive.Show do
   def handle_event("refresh_latest", _params, socket), do: {:noreply, fetch_latest(socket)}
 
   def handle_event("managed_update", %{"version" => version}, socket) do
-    instance = socket.assigns.instance
-
-    case {instance.transport, socket.assigns.managed_latest} do
-      {"node", %{version: ^version} = release} ->
-        case ManagedUpdates.start(instance.id, socket.assigns.current_admin, nil, release) do
-          {:ok, _operation} ->
-            {:noreply,
-             socket
-             |> assign_instance(instance)
-             |> put_flash(:info, "Обновление поставлено в очередь")}
-
-          {:error, reason} ->
-            {:noreply, put_flash(socket, :error, "Обновление не принято: #{inspect(reason)}")}
-        end
-
-      _ ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "Опубликованный релиз изменился или недоступен. Проверьте версию и повторите."
-         )}
-    end
+    {level, message} = BastionWeb.InstanceLive.UpdatePanelActions.start(version, socket.assigns)
+    {:noreply, socket |> reload() |> put_flash(level, message)}
   end
 
   def handle_event("managed_command", %{"action" => action}, socket) do
@@ -370,18 +355,13 @@ defmodule BastionWeb.InstanceLive.Show do
     end
   end
 
-  def handle_event("managed_release_domain", %{"binding-id" => id}, socket) do
-    if Enum.any?(socket.assigns.domain_bindings, &(&1.id == id)) do
-      case Domains.request_release(id, socket.assigns.current_admin) do
-        {:ok, _} ->
-          {:noreply, socket |> reload() |> put_flash(:info, "Освобождение адреса запущено")}
+  def handle_event(action, %{"binding-id" => id}, socket)
+      when action in ~w(managed_release_domain managed_prepare_domain managed_confirm_browser managed_activate_domain) do
+    {level, message, refresh?} =
+      BastionWeb.InstanceLive.DomainPanelActions.run(action, id, socket.assigns)
 
-        {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "Адрес не освобождён: #{inspect(reason)}")}
-      end
-    else
-      {:noreply, put_flash(socket, :error, "Адрес не принадлежит франшизе")}
-    end
+    socket = if refresh?, do: reload(socket), else: socket
+    {:noreply, put_flash(socket, level, message)}
   end
 
   def handle_event("managed_delete", %{"delete" => %{"confirm_instance_id" => id}}, socket) do
@@ -446,41 +426,6 @@ defmodule BastionWeb.InstanceLive.Show do
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Очистка невозможна: #{inspect(reason)}")}
-    end
-  end
-
-  def handle_event("managed_prepare_domain", %{"binding-id" => id}, socket) do
-    case Domains.request_prepare(id, nil, socket.assigns.current_admin) do
-      {:ok, _} ->
-        {:noreply, socket |> reload() |> put_flash(:info, "Подготовка нового адреса запущена")}
-
-      {:error, :waiting_dns} ->
-        {:noreply, socket |> reload() |> put_flash(:info, "Ожидаем DNS")}
-
-      {:error, reason} ->
-        {:noreply, socket |> reload() |> put_flash(:error, "Адрес не готов: #{inspect(reason)}")}
-    end
-  end
-
-  def handle_event("managed_confirm_browser", %{"binding-id" => id}, socket) do
-    case ManagedInstances.confirm_browser(id, socket.assigns.current_admin) do
-      {:ok, _} ->
-        {:noreply, socket |> reload() |> put_flash(:info, "Проверка браузером записана")}
-
-      {:error, reason} ->
-        {:noreply,
-         socket |> reload() |> put_flash(:error, "Проверка не принята: #{inspect(reason)}")}
-    end
-  end
-
-  def handle_event("managed_activate_domain", %{"binding-id" => id}, socket) do
-    case ManagedInstances.activate(id, socket.assigns.current_admin) do
-      {:ok, _} ->
-        {:noreply, socket |> reload() |> put_flash(:info, "Переключение запущено")}
-
-      {:error, reason} ->
-        {:noreply,
-         socket |> reload() |> put_flash(:error, "Переключение невозможно: #{inspect(reason)}")}
     end
   end
 
@@ -601,124 +546,31 @@ defmodule BastionWeb.InstanceLive.Show do
     {:noreply, socket |> assign(metrics_period: period) |> load_metrics()}
   end
 
-  def handle_event("backup", _params, socket) do
-    socket =
-      case Backups.start(socket.assigns.instance, socket.assigns.current_admin) do
-        {:ok, _backup} -> put_flash(socket, :info, "Агент делает бэкап")
-        {:error, reason} -> put_flash(socket, :error, "Бэкап не начат: #{reason}")
-      end
+  def handle_event(action, params, socket)
+      when action in ~w(backup full_snapshot managed_snapshot managed_database_backup managed_restore_checked managed_retry_prune) do
+    {level, message} =
+      BastionWeb.InstanceLive.SnapshotPanelActions.run(action, params, socket.assigns)
 
-    {:noreply, load_backups(socket)}
-  end
-
-  def handle_event("full_snapshot", _params, socket) do
-    socket =
-      case Snapshots.start(socket.assigns.instance, socket.assigns.current_admin) do
-        {:ok, _snapshot} ->
-          put_flash(socket, :info, "Агент создаёт полный слепок")
-
-        {:error, reason} ->
-          put_flash(socket, :error, "Слепок не начат: #{snapshot_error(reason)}")
-      end
-
-    {:noreply, load_backups(socket)}
-  end
-
-  def handle_event("managed_snapshot", _, socket) do
-    socket =
-      case ManagedSnapshots.start(socket.assigns.instance, socket.assigns.current_admin) do
-        {:ok, _} -> put_flash(socket, :info, "Нода создаёт полную копию")
-        {:error, reason} -> put_flash(socket, :error, "Копия не начата: #{inspect(reason)}")
-      end
-
-    {:noreply, load_backups(socket)}
-  end
-
-  def handle_event("managed_database_backup", _, socket) do
-    socket =
-      case ManagedSnapshots.start_database(socket.assigns.instance, socket.assigns.current_admin) do
-        {:ok, _} -> put_flash(socket, :info, "Нода создаёт дамп PostgreSQL")
-        {:error, :not_running} -> put_flash(socket, :error, "Сначала запустите франшизу")
-        {:error, reason} -> put_flash(socket, :error, "Дамп не начат: #{inspect(reason)}")
-      end
-
-    {:noreply, load_backups(socket)}
-  end
-
-  def handle_event(
-        "managed_restore_checked",
-        %{"snapshot_id" => id, "restore_check" => %{"evidence" => evidence}},
-        socket
-      ) do
-    if socket.assigns.instance.transport == "node" and socket.assigns.managed_snapshot_latest &&
-         socket.assigns.managed_snapshot_latest.id == id do
-      case ManagedSnapshots.confirm_restore(id, socket.assigns.current_admin, evidence) do
-        {:ok, _} ->
-          {:noreply,
-           socket |> load_backups() |> put_flash(:info, "Проверка восстановления записана")}
-
-        {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "Проверка не записана: #{inspect(reason)}")}
-      end
-    else
-      {:noreply, put_flash(socket, :error, "Выберите текущую полную копию")}
-    end
-  end
-
-  def handle_event("managed_retry_prune", _, socket) do
-    case socket.assigns.managed_snapshot_latest do
-      %{instance_id: instance_id, error: error} when not is_nil(error) ->
-        case ManagedSnapshots.retry_prune(instance_id) do
-          {:ok, %{error: nil}} ->
-            {:noreply,
-             socket |> load_backups() |> put_flash(:info, "Очистка прежних копий повторена")}
-
-          _ ->
-            {:noreply,
-             socket |> load_backups() |> put_flash(:error, "Очистка прежних копий не завершена")}
-        end
-
-      _ ->
-        {:noreply, socket}
-    end
+    socket = load_backups(socket)
+    {:noreply, if(level == :none, do: socket, else: put_flash(socket, level, message))}
   end
 
   def handle_event("maintenance_toggle", _params, socket),
     do: {:noreply, assign(socket, maintenance_open?: !socket.assigns.maintenance_open?)}
 
-  def handle_event("maintenance_start", %{"minutes" => value}, socket) do
-    minutes =
-      case Integer.parse(value) do
-        {number, ""} -> number
-        _ -> nil
-      end
+  def handle_event(action, params, socket)
+      when action in ~w(maintenance_start maintenance_finish) do
+    {level, message, updated} =
+      BastionWeb.InstanceLive.MaintenancePanelActions.run(action, params, socket.assigns.instance)
+
+    socket = if updated, do: assign_instance(socket, updated), else: socket
 
     socket =
-      case Maintenance.start(socket.assigns.instance, minutes) do
-        {:ok, instance} ->
-          socket
-          |> assign_instance(instance)
-          |> assign(maintenance_open?: false)
-          |> put_flash(:info, "Обслуживание включено")
+      if action == "maintenance_start" and updated,
+        do: assign(socket, maintenance_open?: false),
+        else: socket
 
-        {:error, _reason} ->
-          put_flash(socket, :error, "Не удалось включить обслуживание")
-      end
-
-    {:noreply, socket}
-  end
-
-  def handle_event("maintenance_finish", _params, socket) do
-    socket =
-      case Maintenance.finish(socket.assigns.instance) do
-        {:ok, instance} ->
-          socket |> assign_instance(instance) |> put_flash(:info, "Обслуживание завершено")
-
-        {:error, _reason} ->
-          put_flash(socket, :error, "Не удалось завершить обслуживание")
-      end
-
-    {:noreply, socket}
+    {:noreply, put_flash(socket, level, message)}
   end
 
   def handle_event("restore", %{"backup_id" => backup_id}, socket) do
@@ -756,25 +608,53 @@ defmodule BastionWeb.InstanceLive.Show do
     do:
       {:noreply, assign(socket, latest_release: nil, latest_loading?: false, latest_error?: true)}
 
-  def handle_async(:managed_latest, {:ok, {:ok, release}}, socket),
-    do: {:noreply, assign(socket, managed_latest: release, managed_release_state: :ready)}
+  def handle_async(
+        {:managed_latest, id, request},
+        {:ok, {:ok, release}},
+        %{assigns: %{instance: %{id: id}, managed_release_request: request}} = socket
+      ),
+      do: {:noreply, assign(socket, managed_latest: release, managed_release_state: :ready)}
 
-  def handle_async(:managed_latest, {:ok, {:error, :already_current}}, socket),
-    do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :current)}
+  def handle_async(
+        {:managed_latest, id, request},
+        {:ok, {:error, :already_current}},
+        %{assigns: %{instance: %{id: id}, managed_release_request: request}} = socket
+      ),
+      do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :current)}
 
-  def handle_async(:managed_latest, {:ok, {:error, :no_upgrade_path}}, socket),
-    do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :no_upgrade_path)}
+  def handle_async(
+        {:managed_latest, id, request},
+        {:ok, {:error, :no_upgrade_path}},
+        %{assigns: %{instance: %{id: id}, managed_release_request: request}} = socket
+      ),
+      do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :no_upgrade_path)}
 
-  def handle_async(:managed_latest, _result, socket),
-    do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :error)}
+  def handle_async(
+        {:managed_latest, id, request},
+        _result,
+        %{assigns: %{instance: %{id: id}, managed_release_request: request}} = socket
+      ),
+      do: {:noreply, assign(socket, managed_latest: nil, managed_release_state: :error)}
+
+  def handle_async({:managed_latest, _, _}, _result, socket), do: {:noreply, socket}
 
   defp maybe_fetch_managed_latest(socket) do
-    socket = assign(socket, managed_latest: nil, managed_release_state: :loading)
+    request = make_ref()
+
+    socket =
+      assign(socket,
+        managed_latest: nil,
+        managed_release_state: :loading,
+        managed_release_request: request
+      )
 
     case socket.assigns.node_placement do
       %{observed_release: version} when is_binary(version) ->
         if connected?(socket),
-          do: start_async(socket, :managed_latest, fn -> Releases.Managed.next(version) end),
+          do:
+            start_async(socket, {:managed_latest, socket.assigns.instance.id, request}, fn ->
+              Releases.Managed.next(version)
+            end),
           else: socket
 
       _ ->
@@ -818,8 +698,18 @@ defmodule BastionWeb.InstanceLive.Show do
      |> load_detail()}
   end
 
-  def handle_info({:backup_updated, _backup}, socket), do: {:noreply, load_backups(socket)}
-  def handle_info({:snapshot_updated, _snapshot}, socket), do: {:noreply, load_backups(socket)}
+  def handle_info(
+        {:backup_updated, %{instance_id: id}},
+        %{assigns: %{instance: %{id: id}}} = socket
+      ),
+      do: {:noreply, load_backups(socket)}
+
+  def handle_info(
+        {:snapshot_updated, %{instance_id: id}},
+        %{assigns: %{instance: %{id: id}}} = socket
+      ),
+      do: {:noreply, load_backups(socket)}
+
   def handle_info(:nodes_updated, socket), do: {:noreply, reload(socket)}
 
   def handle_info(
@@ -829,8 +719,8 @@ defmodule BastionWeb.InstanceLive.Show do
       do: {:noreply, reload(socket)}
 
   def handle_info(
-        {:env_loaded, %{id: id}, content},
-        %{assigns: %{environment: %{request_id: id}}} = socket
+        {:env_loaded, %{id: id, instance_id: instance_id}, content},
+        %{assigns: %{instance: %{id: instance_id}, environment: %{request_id: id}}} = socket
       ) do
     {:noreply, update(socket, :environment, &EnvironmentPanelState.loaded(&1, content))}
   end
@@ -979,11 +869,6 @@ defmodule BastionWeb.InstanceLive.Show do
 
   defp gigabytes(kb), do: :erlang.float_to_binary(kb / 1_048_576, decimals: 1) <> " ГБ"
 
-  defp snapshot_error(:busy), do: "уже выполняется другая операция"
-  defp snapshot_error(:offline), do: "агент не на связи"
-  defp snapshot_error(:unsupported), do: "агент не поддерживает полный слепок"
-  defp snapshot_error(:storage_unavailable), do: "хранилище не настроено"
-  defp snapshot_error(reason), do: inspect(reason)
   defp format_size(nil), do: "—"
   defp format_size(bytes) when bytes < 1_048_576, do: "#{max(div(bytes, 1024), 1)} КБ"
   defp format_size(bytes), do: :erlang.float_to_binary(bytes / 1_048_576, decimals: 1) <> " МБ"

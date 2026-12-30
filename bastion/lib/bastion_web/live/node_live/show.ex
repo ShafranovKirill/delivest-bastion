@@ -1,9 +1,13 @@
 defmodule BastionWeb.NodeLive.Show do
   use BastionWeb, :live_view
 
+  import Ecto.Query
+
   alias BastionWeb.Shared.Page
   alias Bastion.{Fleet, NodeMaintenance, Nodes}
   alias BastionWeb.NodeLive.Status
+  alias Bastion.Snapshots.Snapshot
+  alias Bastion.Repo
   import BastionWeb.Shared.InfrastructureComponents
   import BastionWeb.Shared.Status, only: [status_badge: 1]
 
@@ -123,6 +127,67 @@ defmodule BastionWeb.NodeLive.Show do
     end
   end
 
+  def handle_event("protection_apply", %{"ban" => params}, socket) do
+    placement = Enum.find(socket.assigns.placements, &(&1.instance_id == params["instance_id"]))
+
+    if placement do
+      args = %{
+        "ban_id" => Ecto.UUID.generate(),
+        "placement_id" => placement.instance_id,
+        "scope" => params["scope"],
+        "target" => params["target"],
+        "route" => if(params["scope"] == "route", do: params["route"], else: ""),
+        "client_ip" => params["client_ip"],
+        "reason" => "manual",
+        "source" => "bastion",
+        "expires_at" => DateTime.utc_now() |> DateTime.add(900) |> DateTime.to_iso8601()
+      }
+
+      case Nodes.queue(
+             placement.instance_id,
+             "protection_http_apply_v1",
+             socket.assigns.current_admin,
+             args
+           ) do
+        {:ok, _} ->
+          {:noreply,
+           socket |> load() |> put_flash(:info, "Блокировка поставлена в очередь на 15 минут")}
+
+        {:error, _} ->
+          {:noreply,
+           put_flash(
+             socket,
+             :error,
+             "Блокировка не принята. Проверьте адрес, домен и режим защиты"
+           )}
+      end
+    else
+      {:noreply, put_flash(socket, :error, "Размещение изменилось. Обновите страницу")}
+    end
+  end
+
+  def handle_event(
+        "protection_revoke",
+        %{"ban-id" => ban_id, "placement-id" => placement_id},
+        socket
+      ) do
+    placement = Enum.find(socket.assigns.placements, &(&1.instance_id == placement_id))
+
+    case placement &&
+           Nodes.queue(
+             placement.instance_id,
+             "protection_http_revoke_v1",
+             socket.assigns.current_admin,
+             %{"ban_id" => ban_id, "placement_id" => placement_id}
+           ) do
+      {:ok, _} ->
+        {:noreply, socket |> load() |> put_flash(:info, "Отмена блокировки поставлена в очередь")}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "Блокировка уже истекла или размещение изменилось")}
+    end
+  end
+
   def handle_event("retry_install", %{"node" => attrs}, socket) do
     case Nodes.retry_install(socket.assigns.node, attrs) do
       {:ok, _, _} ->
@@ -169,6 +234,7 @@ defmodule BastionWeb.NodeLive.Show do
   defp load(socket) do
     node = Nodes.get_node(socket.assigns.node.id)
     operations = Nodes.for_node(node.id)
+    placements = Nodes.list_placements(node.id)
 
     install_operation = Nodes.current_install_operation(node)
 
@@ -176,9 +242,12 @@ defmodule BastionWeb.NodeLive.Show do
       measurement_time: DateTime.utc_now(),
       node: node,
       resources: Fleet.node_resources(node),
+      protection: get_in(node.metrics || %{}, ["protection"]) || %{},
+      observation_rows: Map.get(node.metrics || %{}, "observations", []),
       connection: Status.connection_label(node),
       readiness: Status.readiness_label(node),
-      placements: Nodes.list_placements(node.id),
+      placements: placements,
+      latest_backups: latest_backups(placements),
       operations: operations,
       install_operation: install_operation,
       current_operation:
@@ -189,6 +258,22 @@ defmodule BastionWeb.NodeLive.Show do
       can_cancel_install:
         install_operation && install_operation.status == "unknown" && !Fleet.connected?(node)
     )
+  end
+
+  defp latest_backups(placements) do
+    ids = Enum.map(placements, & &1.instance_id)
+
+    if ids == [] do
+      %{}
+    else
+      Repo.all(
+        from s in Snapshot,
+          where: s.instance_id in ^ids and s.kind == "full",
+          distinct: s.instance_id,
+          order_by: [asc: s.instance_id, desc: s.inserted_at]
+      )
+      |> Map.new(&{&1.instance_id, &1})
+    end
   end
 
   defp parse_port(value) do
@@ -380,6 +465,115 @@ defmodule BastionWeb.NodeLive.Show do
                 )} занято
               </p><p :if={List.wrap(@node.metrics["disks"]) == []}>Нет данных</p>
             </div>
+          </div>
+          <div class="bs-infra-divider" id="node-protection-status">
+            <h2 class="font-semibold">Защита SSH и HTTP</h2>
+            <p>
+              SSH: {protection_state(get_in(@protection, ["ssh", "state"]))} · активных: {get_in(
+                @protection,
+                ["ssh", "active_bans"]
+              ) || "—"}
+            </p>
+            <p>
+              HTTP: {protection_state(get_in(@protection, ["http", "state"]))} · активных: {get_in(
+                @protection,
+                ["http", "active_bans"]
+              ) || "—"}
+            </p>
+            <p class="text-sm bs-infra-muted">В режиме наблюдения блокировки не применяются.</p>
+            <p class="text-sm bs-infra-muted">
+              Счётчики запросов собраны по всему серверу; стандартный журнал nginx не разделяет их по франшизам.
+            </p>
+            <p
+              :if={get_in(@protection, ["http", "observations", "reason"])}
+              class="text-sm bs-infra-muted"
+            >
+              Счётчики недоступны: {get_in(@protection, ["http", "observations", "reason"])}
+            </p>
+            <p :for={route <- ~w(staff_login client_otp)} class="text-sm bs-infra-muted">
+              {protection_route(route)}: запросов {get_in(@protection, [
+                "http",
+                "observations",
+                "routes",
+                route,
+                "observed"
+              ]) || "—"}, отказов {get_in(@protection, [
+                "http",
+                "observations",
+                "routes",
+                route,
+                "rejected"
+              ]) || "—"} за пять минут
+            </p>
+            <div :for={ban <- List.wrap(@protection["bans"])} class="mt-3">
+              <p>
+                {ban["id"]} · {ban["target"]} · {ban["route"]} · {ban["reason"]} · до {ban[
+                  "expires_at"
+                ]}
+              </p>
+              <button
+                :if={ban["state"] == "active" && ban["placement_id"]}
+                type="button"
+                class="bs-link"
+                phx-click="protection_revoke"
+                phx-value-ban-id={ban["id"]}
+                phx-value-placement-id={ban["placement_id"]}
+              >Отменить блокировку</button>
+            </div>
+            <form
+              :if={get_in(@protection, ["http", "state"]) == "enforce"}
+              phx-submit="protection_apply"
+              class="mt-3 grid gap-2 sm:grid-cols-2"
+            >
+              <label>Франшиза<select name="ban[instance_id]" required><option value="">
+                Выберите
+              </option><option :for={p <- @placements} :if={p.state == "active"} value={p.instance_id}>
+                {p.instance.name}
+              </option></select></label>
+              <label>Домен<input name="ban[target]" required placeholder="example.com" /></label>
+              <label>Адрес IP<input name="ban[client_ip]" required placeholder="203.0.113.1" /></label>
+              <label>Область<select name="ban[scope]"><option value="route">Маршрут</option><option value="domain">
+                Домен
+              </option></select></label>
+              <label>Маршрут<select name="ban[route]"><option value="staff_login">Логин</option><option value="client_otp">
+                OTP
+              </option></select></label>
+              <button type="submit" class="bs-link">Блокировать на 15 минут</button>
+            </form>
+          </div>
+          <div class="bs-infra-divider" id="node-observation-status">
+            <h2 class="font-semibold">Наблюдение</h2>
+            <p>Свежесть данных: {Fleet.time(@node.sampled_at)}</p>
+            <p>
+              Внешние вызовы за цикл: {Enum.sum(
+                for row <- List.wrap(@node.metrics["external_calls"]),
+                    is_map(row),
+                    is_number(row["count"]),
+                    do: row["count"]
+              )}
+            </p>
+            <p>
+              Суммарная задержка вызовов: {Enum.sum(
+                for row <- List.wrap(@node.metrics["external_calls"]),
+                    is_map(row),
+                    is_number(row["duration_ms"]),
+                    do: row["duration_ms"]
+              )} мс
+            </p>
+            <p>
+              Команды в очереди: {Enum.count(@operations, &(&1.status in ~w(pending running unknown)))}
+            </p>
+            <p>Нарушения рестарта: {Enum.count(@placements, &(List.wrap(&1.restart_guard) != []))}</p>
+            <p :for={row <- List.wrap(@observation_rows)} class="text-sm bs-infra-muted">
+              {row["instance_id"]}: возраст наблюдения {get_in(row, ["observation", "age_ms"]) || "—"} мс
+            </p>
+            <p :for={placement <- @placements} class="text-sm bs-infra-muted">
+              <.link navigate={~p"/instances/#{placement.instance_id}/backups"} class="bs-link">{placement.instance.name}</.link>
+              · копия: {if snapshot = @latest_backups[placement.instance_id],
+                do:
+                  "#{snapshot.status} · #{Fleet.time(snapshot.finished_at || snapshot.inserted_at)}",
+                else: "нет"}
+            </p>
           </div>
           <div class="bs-infra-divider" id="renewal-status">
             <h2 class="font-semibold">Продление сертификатов</h2>
@@ -769,7 +963,17 @@ defmodule BastionWeb.NodeLive.Show do
   defp operation_label("status"), do: "Проверка статуса"
   defp operation_label("start"), do: "Запуск"
   defp operation_label("stop"), do: "Остановка"
+  defp operation_label("protection_http_apply_v1"), do: "Блокировка HTTP"
+  defp operation_label("protection_http_revoke_v1"), do: "Отмена блокировки HTTP"
   defp operation_label(action), do: action
+
+  defp protection_state("observe"), do: "наблюдение"
+  defp protection_state("enforce"), do: "применение"
+  defp protection_state("disabled"), do: "выключено"
+  defp protection_state(_), do: "Нет данных"
+
+  defp protection_route("staff_login"), do: "Вход сотрудника"
+  defp protection_route("client_otp"), do: "Код клиента"
 
   defp operation_status("pending"), do: "Ожидает"
   defp operation_status("running"), do: "Выполняется"

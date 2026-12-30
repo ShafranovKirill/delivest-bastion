@@ -1,14 +1,23 @@
-This is a web application written using the Phoenix web framework.
+# Delivest Bastion: правила для отдельного checkout
+
+Для повторной доставки проверить retry_command/2. Дубликат искать по ID команды. Из корня выполнить `cd bastion && mix test test/bastion/managed_rollout_test.exs`. CI запускает mix test в bastion. Сценарий отказа проверять на ревью. Автоматический контроль новых границ запланирован.
+
+`applies_to`: весь `delivest-bastion/`, включая Phoenix `bastion/` и публичный `landing/`.
+`read_when`: перед работой в этом checkout; для команд Node и интеграций дополнительно читать [.agents/integrations.md](.agents/integrations.md).
+
+Актуальные границы этапа: [Афина 00](https://app.notion.com/p/43a31ec95e44817d8ad5d214fc458064). `HANDOFF.md` — датированная передача; факты сверяйте по Git, коду и тестам.
+
+Применяйте нижеследующие Phoenix правила к фактическому `BastionWeb`; команда `mix precommit` и полный E2E относятся к выпуску по отдельной команде «Пуш в Девелоп». Для локальной правки используйте адресные тесты из корня `bastion/`. Локальный тест, ручной review, CI на финальном SHA и план проверки фиксируйте раздельно.
 
 ## Project guidelines
 
-- Use `mix precommit` alias when you are done with all changes and fix any pending issues
+- Use targeted Mix tests while changing code; reserve the full `mix precommit` alias for release preparation after “Пуш в Девелоп”, and fix any pending issues then
 - Use the already included and available `:req` (`Req`) library for HTTP requests, **avoid** `:httpoison`, `:tesla`, and `:httpc`. Req is included by default and is the preferred HTTP client for Phoenix apps
 
 ### Phoenix v1.8 guidelines
 
 - **Always** begin your LiveView templates with `<Layouts.app flash={@flash} ...>` which wraps all inner content
-- The `MyAppWeb.Layouts` module is aliased in the `my_app_web.ex` file, so you can use it without needing to alias it again
+- The project uses `BastionWeb.Layouts` in `bastion/lib/bastion_web/components/layouts.ex`; verify aliases in the actual LiveView or helpers
 - Anytime you run into errors with no `current_scope` assign:
   - You failed to follow the Authenticated Routes guidelines, or you failed to pass `current_scope` to `<Layouts.app>`
   - **Always** fix the `current_scope` error by moving your routes to the proper `live_session` and ensure you pass `current_scope` as needed
@@ -26,7 +35,7 @@ custom classes must fully style the input
       @import "tailwindcss" source(none);
       @source "../css";
       @source "../js";
-      @source "../../lib/my_app_web";
+      @source "../../lib/bastion_web";
 
 - **Always use and maintain this import syntax** in the app.css file for projects generated with `phx.new`
 - **Never** use `@apply` when writing raw css
@@ -82,13 +91,13 @@ custom classes must fully style the input
 - Elixir's standard library has everything necessary for date and time manipulation. Familiarize yourself with the common `Time`, `Date`, `DateTime`, and `Calendar` interfaces by accessing their documentation as necessary. **Never** install additional dependencies unless asked or for date/time parsing (which you can use the `date_time_parser` package)
 - Don't use `String.to_atom/1` on user input (memory leak risk)
 - Predicate function names should not start with `is_` and should end in a question mark. Names like `is_thing` should be reserved for guards
-- Elixir's builtin OTP primitives like `DynamicSupervisor` and `Registry`, require names in the child spec, such as `{DynamicSupervisor, name: MyApp.MyDynamicSup}`, then you can use `DynamicSupervisor.start_child(MyApp.MyDynamicSup, child_spec)`
+- Elixir's builtin OTP primitives like `DynamicSupervisor` and `Registry` require names in the child spec; choose an actual `Bastion.*` process name and use that same name for later calls
 - Use `Task.async_stream(collection, callback, options)` for concurrent enumeration with back-pressure. The majority of times you will want to pass `timeout: :infinity` as option
 
 ## Mix guidelines
 
 - Read the docs and options before using tasks (by using `mix help task_name`)
-- To debug test failures, run tests in a specific file with `mix test test/my_test.exs` or run all previously failed tests with `mix test --failed`
+- To debug test failures, run tests in a specific file with `mix test test/bastion/managed_rollout_test.exs` or run all previously failed tests with `mix test --failed`
 - `mix deps.clean --all` is **almost never needed**. **Avoid** using it unless you have good reason
 
 ## Test guidelines
@@ -140,7 +149,7 @@ custom classes must fully style the input
 - **Always** use the imported `Phoenix.Component.form/1` and `Phoenix.Component.inputs_for/1` function to build forms. **Never** use `Phoenix.HTML.form_for` or `Phoenix.HTML.inputs_for` as they are outdated
 - When building forms **always** use the already imported `Phoenix.Component.to_form/2` (`assign(socket, form: to_form(...))` and `<.form for={@form} id="msg-form">`), then access those forms in the template via `@form[:field]`
 - **Always** add unique DOM IDs to key elements (like forms, buttons, etc) when writing templates, these IDs can later be used in tests (`<.form for={@form} id="product-form">`)
-- For "app wide" template imports, you can import/alias into the `my_app_web.ex`'s `html_helpers` block, so they will be available to all LiveViews, LiveComponent's, and all modules that do `use MyAppWeb, :html` (replace "my_app" by the actual app name)
+- For shared template imports, inspect `bastion/lib/bastion_web.ex` and the modules that use `BastionWeb, :html`; add only imports required by their actual helpers
 
 - Elixir supports `if/else` but **does NOT support `if/else if` or `if/elsif`**. **Never use `else if` or `elseif` in Elixir**, **always** use `cond` or `case` for multiple conditionals.
 
@@ -403,28 +412,28 @@ You can also specify a name to nest the params:
 
 #### Creating a form from changesets
 
-When using changesets, the underlying data, form params, and errors are retrieved from it. The `:as` option is automatically computed too. E.g. if you have a user schema:
+When using changesets, the underlying data, form params, and errors are retrieved from it. The `:as` option is automatically computed too. E.g. if you have an instance schema:
 
-    defmodule MyApp.Users.User do
+    defmodule Bastion.Instances.Instance do
       use Ecto.Schema
       ...
     end
 
 And then you create a changeset that you pass to `to_form`:
 
-    %MyApp.Users.User{}
+    %Bastion.Instances.Instance{}
     |> Ecto.Changeset.change()
     |> to_form()
 
-Once the form is submitted, the params will be available under `%{"user" => user_params}`.
+Once the form is submitted, the params will be available under `%{"instance" => instance_params}`.
 
 In the template, the form form assign can be passed to the `<.form>` function component:
 
-    <.form for={@form} id="todo-form" phx-change="validate" phx-submit="save">
+    <.form for={@form} id="instance-form" phx-change="validate" phx-submit="save">
       <.input field={@form[:field]} type="text" />
     </.form>
 
-Always give the form an explicit, unique DOM ID, like `id="todo-form"`.
+Always give the form an explicit, unique DOM ID, like `id="instance-form"`.
 
 #### Avoiding form errors
 
@@ -455,5 +464,5 @@ And **never** do this:
 - Root Compose owns the shared network; use the `landing` profile for the public site. Rebuild each application independently.
 - Keep public landing API under `/api/landing/`; the public nginx must never proxy Bastion admin pages.
 - Preserve both Git histories and existing deployment volumes; production migration is a separate explicitly authorized operation.
-- Work in `codex/*` branches from current `develop`. Do not push, create PRs, merge or run full preflight/E2E until the user explicitly says “Пуш в Девелоп”. Use targeted checks for local work.
+- Work in the existing main checkout on a `codex/*` branch from current `develop`; preserve others' changes and try `git fetch` before branching. Do not edit `main`/`develop` directly or create another worktree, clone or checkout on your own. Do not push, create PRs, merge or run full preflight/E2E until the user explicitly says “Пуш в Девелоп”. Use targeted checks for local work. No force push. Before release, inventory branches, worktrees, gitlinks and stashes; for submodules commit in their own repository before the parent gitlink. Review final diff and run required local checks after the command; all mandatory CI including E2E must pass on final SHA before merge. Production, destructive actions and external messages require separate explicit authorization. Never record secrets.
 - Read root `HANDOFF.md` when resuming; historical landing notes are in `landing/HANDOFF.md`.

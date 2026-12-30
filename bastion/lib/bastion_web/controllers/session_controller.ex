@@ -69,14 +69,22 @@ defmodule BastionWeb.SessionController do
   end
 
   def delete(conn, _params) do
+    if socket_id = get_session(conn, :live_socket_id) do
+      BastionWeb.Endpoint.broadcast(socket_id, "disconnect", %{})
+    end
+
     conn |> configure_session(drop: true) |> redirect(to: ~p"/login")
   end
 
   defp log_in(conn, login) do
+    socket_id =
+      "admin_sessions:" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
     conn
     |> configure_session(renew: true)
     |> delete_session(:login_code_id)
     |> put_session(:admin, login)
+    |> put_session(:live_socket_id, socket_id)
     |> delete_session(:incident_path)
     |> redirect(to: get_session(conn, :incident_path) || ~p"/")
   end

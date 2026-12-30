@@ -14,6 +14,15 @@ defmodule Bastion.FakeManagedDNS do
       Application.get_env(:bastion, :test_dns_fail_add) == record ->
         {:error, :provider_unavailable}
 
+      Application.get_env(:bastion, :test_dns_uncertain_add) == record ->
+        Application.delete_env(:bastion, :test_dns_uncertain_add)
+
+        Application.put_env(:bastion, :test_dns_existing, [
+          record | Application.get_env(:bastion, :test_dns_existing, [])
+        ])
+
+        {:error, :write_outcome_uncertain}
+
       record in Application.get_env(:bastion, :test_dns_existing, []) ->
         {:ok, :already_present}
 
