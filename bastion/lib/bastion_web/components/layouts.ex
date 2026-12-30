@@ -29,7 +29,18 @@ defmodule BastionWeb.Layouts do
   attr :current_admin, :string, default: nil
   attr :page_title, :string, default: nil
   attr :current_path, :string, default: nil
-  attr :breadcrumbs, :list, default: []
+  attr :group_title, :string, default: nil
+  slot :compact_actions
+
+  slot :back_link do
+    attr :patch, :boolean
+    attr :to, :string, required: true
+    attr :label, :string, required: true
+  end
+
+  slot :title_content
+  slot :action
+  slot :navigation
   attr :section_path, :string, default: nil
 
   attr :current_scope, :map,
@@ -46,9 +57,18 @@ defmodule BastionWeb.Layouts do
       title={@page_title || "Бастион"}
       admin={@current_admin}
       current_path={@current_path}
-      breadcrumbs={@breadcrumbs}
+      group_title={@group_title}
       section_path={@section_path}
     >
+      <:compact_actions :if={@compact_actions != []}>
+        {render_slot(@compact_actions)}
+      </:compact_actions>
+      <:back_link :for={back <- @back_link} patch={back[:patch]} to={back.to} label={back.label} />
+      <:title_content :if={@title_content != []}>{render_slot(@title_content)}</:title_content>
+      <:action :if={@action != []}>{render_slot(@action)}</:action>
+      <:navigation :let={location} :if={@navigation != []}>
+        {render_slot(@navigation, location)}
+      </:navigation>
       {render_slot(@inner_block)}
     </BastionWeb.Shell.shell>
     <.flash_group flash={@flash} />

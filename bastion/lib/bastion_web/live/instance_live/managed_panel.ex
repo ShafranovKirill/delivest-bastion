@@ -43,12 +43,12 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="font-semibold">Мобильные приложения</h3>
-          <button
+          <.button
             id="mobile-registry-reconcile"
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="mobile_registry_reconcile"
-          >Сверить</button>
+          >Сверить</.button>
         </div>
         <p id="mobile-registry-status" class="text-sm bs-infra-muted">
           {mobile_registry_status(@mobile_registry_status)}
@@ -100,26 +100,26 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
         </div>
       </div>
       <div :if={@node_placement && @tab in ~w(placement updates)} class="flex flex-wrap gap-2">
-        <.link
+        <.button
           :if={@tab == "placement"}
           id="move-franchise"
           navigate={
             ~p"/instances/#{@instance.id}/move?#{if @search == "", do: %{}, else: %{q: @search}}"
           }
-          class="bs-button bs-button-outline"
-        >Перенести</.link>
-        <button
+          variant="outline"
+        >Перенести</.button>
+        <.button
           :if={
             @tab == "updates" && @managed_latest &&
               @managed_latest.version != @node_placement.observed_release
           }
           id="managed-update"
           type="button"
-          class="bs-button bs-button-primary"
+          variant="primary"
           phx-click="managed_update"
           phx-value-version={@managed_latest && @managed_latest.version}
           data-action-confirm={"Обновить #{@instance.name} до v#{@managed_latest.version}?"}
-        >Обновить Delivest</button>
+        >Обновить Delivest</.button>
         <.infrastructure_menu
           :if={@tab == "placement"}
           id="managed-placement-menu"
@@ -180,29 +180,32 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
           {creation.result["reason"]}
         </p>
         <div class="flex flex-wrap gap-2">
-          <button
+          <.button
             :if={creation && creation.progress["stage"] != "cancelled"}
+            type="button"
             id="managed-retry-create"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="managed_retry_create"
-          >Повторить создание</button>
-          <button
+          >Повторить создание</.button>
+          <.button
             :if={
               creation && creation.status == "waiting_external" &&
                 creation.progress["stage"] in ~w(waiting_dns dns_error)
             }
+            type="button"
             id="managed-cancel-create"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="managed_cancel_create"
             data-action-confirm="Отменить заявку до отправки команды агенту? Франшиза, размещение и DNS-записи останутся."
-          >Отменить заявку</button>
-          <button
+          >Отменить заявку</.button>
+          <.button
             :if={creation && creation.status == "error" && creation.progress["stage"] != "cancelled"}
+            type="button"
             id="managed-cleanup"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="managed_cleanup"
             data-action-confirm="Очистить только неудачную установку? Данные остаются на ноде."
-          >Очистить неудачную</button>
+          >Очистить неудачную</.button>
         </div>
       </div>
       <div
@@ -215,12 +218,13 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
           <p :if={rollback.status in ~w(error unknown)} class="text-sm bs-status-warning">
             Откат адреса не завершён: {rollback.status}. Старый адрес остаётся основным в Bastion.
           </p>
-          <button
+          <.button
             :if={rollback.status in ~w(error unknown)}
+            type="button"
             id="managed-retry-rollback"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="managed_retry_rollback"
-          >Повторить откат</button>
+          >Повторить откат</.button>
         </div>
         <p class="text-sm bs-infra-muted">
           Добавьте новый домен в разделе «Домены», затем подготовьте его при работающем сайте. После проверки HTTPS откройте адрес в браузере и подтвердите проверку.
@@ -234,37 +238,40 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
           <span>{binding.purpose}: {binding.domain.hostname}</span>
           <.domain_badge state={binding.state} />
           <span :if={binding.primary} class="bs-infra-muted">Основной</span>
-          <button
+          <.button
             id={"managed-release-#{binding.id}"}
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="managed_release_domain"
             phx-value-binding-id={binding.id}
             data-action-confirm="Освободить этот адрес? Витрина может перестать открываться."
-          >Освободить</button>
-          <button
+          >Освободить</.button>
+          <.button
             :if={binding.state in ~w(reserved waiting_dns error)}
-            class="bs-button bs-button-outline"
+            type="button"
+            variant="outline"
             phx-click="managed_prepare_domain"
             phx-value-binding-id={binding.id}
-          >Подготовить</button>
-          <button
+          >Подготовить</.button>
+          <.button
             :if={binding.purpose == "site" and binding.state == "connected" and !binding.primary}
-            class="bs-button bs-button-outline"
+            type="button"
+            variant="outline"
             phx-click="managed_confirm_browser"
             phx-value-binding-id={binding.id}
             data-action-confirm="Вы открыли новый адрес в браузере и проверили витрину, вход и корзину?"
-          >Подтвердить браузер</button>
-          <button
+          >Подтвердить браузер</.button>
+          <.button
             :if={
               binding.purpose == "site" and binding.state == "connected" and !binding.primary and
                 binding.observed_records["browser_verification"]
             }
-            class="bs-button bs-button-primary"
+            type="button"
+            variant="primary"
             data-action-confirm={"Сделать #{binding.domain.hostname} основным адресом франшизы?"}
             phx-click="managed_activate_domain"
             phx-value-binding-id={binding.id}
-          >Сделать основным</button>
+          >Сделать основным</.button>
         </div>
       </div>
       <.infrastructure_dialog
@@ -287,9 +294,9 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
             field={@delete_form[:confirm_instance_id]}
             label="Введите ID франшизы"
           />
-          <button
+          <.button
             type="submit"
-            class="bs-button bs-button-danger"
+            variant="danger"
             disabled={
               @domain_bindings != [] || @instance.desired_state != "stopped" ||
                 @node_placement.observed_state != "stopped"
@@ -297,19 +304,19 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
             data-action-confirm="Удалить данные только этой франшизы с ноды?"
           >
             Удалить установку
-          </button>
+          </.button>
         </.form>
       </.infrastructure_dialog>
       <div :if={@tab == "settings"} class="bs-infra-toolbar">
         <span class="text-sm">Название франшизы</span>
-        <button
+        <.button
           id="rename-managed-open"
           type="button"
-          class="bs-button bs-button-outline"
+          variant="outline"
           data-open-dialog="rename-managed-dialog"
         >
           Переименовать
-        </button>
+        </.button>
       </div>
       <.infrastructure_dialog
         :if={@tab == "settings"}
@@ -326,8 +333,8 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
         >
           <.input field={@rename_form[:name]} label="Название франшизы" required />
           <div class="bs-infra-actions">
-            <button type="button" class="bs-button bs-button-outline" data-close-dialog>Отмена</button>
-            <button type="submit" class="bs-button bs-button-primary">Сохранить</button>
+            <.button type="button" variant="outline" data-close-dialog>Отмена</.button>
+            <.button type="submit" variant="primary">Сохранить</.button>
           </div>
         </.form>
       </.infrastructure_dialog>
@@ -358,16 +365,16 @@ defmodule BastionWeb.InstanceLive.ManagedPanel do
 
   defp technical_detail_button(assigns) do
     ~H"""
-    <button
+    <.button
       id={"detail-#{@record.id}"}
       type="button"
-      class="bs-button bs-button-outline"
+      variant="outline"
       phx-click="open_technical_detail"
       phx-value-id={@record.id}
       aria-haspopup="dialog"
     >
       {@label}
-    </button>
+    </.button>
     """
   end
 end

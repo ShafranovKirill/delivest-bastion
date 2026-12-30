@@ -13,7 +13,7 @@ config :bastion,
 
 config :phoenix,
        :filter_parameters,
-       ~w(password private_key token credential secret reg_password regru_password x-delivest-node-token yandex_token new_yandex_token admin_password)
+       ~w(contact_search password private_key token credential secret reg_password regru_password x-delivest-node-token yandex_token new_yandex_token admin_password)
 
 # Configure the endpoint
 config :bastion, BastionWeb.Endpoint,
@@ -71,6 +71,9 @@ config :bastion, Oban,
   repo: Bastion.Repo,
   queues: [
     checks: 2,
+    public_checks: 20,
+    node_checks: 10,
+    incident_delivery: 10,
     backups: 1,
     push: 2,
     telegram: 1,

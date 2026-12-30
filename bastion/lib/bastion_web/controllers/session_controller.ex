@@ -77,7 +77,8 @@ defmodule BastionWeb.SessionController do
     |> configure_session(renew: true)
     |> delete_session(:login_code_id)
     |> put_session(:admin, login)
-    |> redirect(to: ~p"/")
+    |> delete_session(:incident_path)
+    |> redirect(to: get_session(conn, :incident_path) || ~p"/")
   end
 
   defp failure_delay,

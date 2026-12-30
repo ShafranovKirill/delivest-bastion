@@ -19,10 +19,10 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
               Свои переменные агент подхватит только после ручного перезапуска.
             </p>
           </div>
-          <button
+          <.button
             id="env-load"
             type="button"
-            class="bs-button bs-button-outline"
+            variant="outline"
             phx-click="env_load"
             disabled={
               !@instance.online || busy?(@commands) || !env_supported?(@instance) ||
@@ -32,7 +32,7 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
             <span :if={@environment.request_id} class="bs-spinner"></span>
             <.icon :if={!@environment.request_id} name="download" class="size-4" />
             {if @environment.loaded?, do: "Открыть редактор", else: "Загрузить"}
-          </button>
+          </.button>
         </div>
         <div
           :if={missing_env(@instance) != []}
@@ -59,18 +59,19 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
           <p :if={@environment.request_id} class="bs-infra-muted mt-3 text-sm" role="status">
             Загружаем .env…
           </p>
-          <button
+          <.button
             :if={!@environment.request_id}
             id="env-reload"
             type="button"
-            class="bs-button bs-button-outline mt-3"
+            variant="outline"
+            class="mt-3"
             phx-click="env_reload"
             disabled={!@instance.online || busy?(@commands)}
             data-action-confirm={
               if @environment.loaded?,
                 do: "Перечитать .env с сервера? Текст в редакторе будет заменён."
             }
-          >Перечитать с сервера</button>
+          >Перечитать с сервера</.button>
           <.form
             for={
               if @environment.open? && @environment.loaded?,
@@ -104,9 +105,9 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
               autocomplete="off"
               class="bs-input bs-textarea font-mono text-xs leading-relaxed"
             />
-            <button
+            <.button
               type="submit"
-              class="bs-button bs-button-primary"
+              variant="primary"
               disabled={
                 !@environment.open? || !@environment.loaded? || !@instance.online || busy?(@commands) ||
                   not is_nil(@environment.request_id)
@@ -114,7 +115,7 @@ defmodule BastionWeb.InstanceLive.EnvironmentPanel do
               data-action-confirm="Сохранить .env и пересоздать сервисы с новыми значениями?"
             >
               <.icon name="check" class="size-4" /> Сохранить и применить
-            </button>
+            </.button>
           </.form>
         </.infrastructure_dialog>
       </div>

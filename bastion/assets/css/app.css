@@ -3,6 +3,7 @@
 
 @import "tailwindcss" source(none);
 @import "phoenix-colocated/bastion/colocated.css";
+@import "./theme.css";
 @import "./shell.css";
 @import "./shadcn.css";
 @source "../css";

@@ -1,9 +1,9 @@
 defmodule Bastion.Landing do
   import Ecto.Query
   alias Bastion.Repo
-  alias Bastion.Landing.{Settings, Event, Lead, LeadNotification}
+  alias Bastion.Landing.{Settings, Event, Lead, LeadNotification, Source}
 
-  @attribution ~w(utm_source utm_medium utm_campaign utm_content utm_term yclid referrer)
+  @attribution ~w(utm_source utm_medium utm_campaign utm_content utm_term yclid referrer dl_ref entry_path first_session_id)
   @events ~w(page_view lead_open lead_success contact_telegram contact_vk contact_phone)
 
   def settings do
@@ -18,7 +18,7 @@ defmodule Bastion.Landing do
     attrs =
       Map.take(
         attrs,
-        ~w(canonical_url tracking_enabled metrika_enabled metrika_counter_id direct_login direct_campaign_ids telegram_chat_ids new_yandex_token)
+        ~w(canonical_url tracking_enabled metrika_enabled metrika_counter_id direct_login direct_currency direct_campaign_ids telegram_chat_ids new_yandex_token)
       )
 
     token = Map.get(attrs, "new_yandex_token")
@@ -33,11 +33,11 @@ defmodule Bastion.Landing do
 
     changeset =
       if Enum.any?(
-           ~w(yandex_token metrika_counter_id direct_login direct_campaign_ids metrika_enabled)a,
+           ~w(yandex_token metrika_counter_id direct_login direct_currency direct_campaign_ids metrika_enabled)a,
            &Map.has_key?(changeset.changes, &1)
          ) do
         Enum.reduce(
-          ~w(metrika_visits direct_spend_micros direct_clicks sync_from sync_to sync_at sync_error)a,
+          ~w(metrika_visits direct_spend_micros direct_clicks sync_paid_leads sync_from sync_to sync_at sync_error)a,
           changeset,
           &Ecto.Changeset.put_change(&2, &1, nil)
         )
@@ -68,7 +68,8 @@ defmodule Bastion.Landing do
              @attribution
            ),
          true <- data["event"] in @events do
-      changeset = Event.changeset(%Event{}, Map.put(data, "attribution", attribution(attrs)))
+      data = if data["path"] in [nil, "/"], do: data, else: Map.put(data, "path", "/")
+      changeset = Event.changeset(%Event{}, Source.attach(data, attribution(attrs)))
       Repo.insert(changeset, on_conflict: :nothing, conflict_target: :event_id)
     else
       false -> {:error, :invalid_or_disabled}
@@ -86,7 +87,7 @@ defmodule Bastion.Landing do
              @attribution
            ),
          true <- byte_size(data["contact"]) >= 5 do
-      changeset = Lead.changeset(%Lead{}, Map.put(data, "attribution", attribution(attrs)))
+      changeset = Lead.changeset(%Lead{}, Source.attach(data, attribution(attrs)))
 
       Repo.transaction(fn -> insert_lead(changeset, data["request_id"]) end)
     else
@@ -124,60 +125,8 @@ defmodule Bastion.Landing do
 
   def get_lead(_), do: nil
 
-  def list_leads(period \\ "7") do
-    since = period_start(period)
-
-    Repo.all(
-      from l in Lead, where: l.inserted_at >= ^since, order_by: [desc: l.inserted_at], limit: 200
-    )
-  end
-
   def summary(period \\ "7") do
-    since = period_start(period)
-
-    views =
-      Repo.aggregate(
-        from(e in Event, where: e.inserted_at >= ^since and e.event == "page_view"),
-        :count
-      )
-
-    sessions =
-      Repo.one(
-        from e in Event,
-          where: e.inserted_at >= ^since and e.event == "page_view",
-          select: count(e.session_id, :distinct)
-      )
-
-    leads = Repo.aggregate(from(l in Lead, where: l.inserted_at >= ^since), :count)
-
-    converted_sessions =
-      Repo.one(
-        from e in Event,
-          join: l in Lead,
-          on: l.session_id == e.session_id,
-          where: e.inserted_at >= ^since and l.inserted_at >= ^since and e.event == "page_view",
-          select: count(e.session_id, :distinct)
-      )
-
-    sources =
-      Repo.all(
-        from e in Event,
-          where: e.inserted_at >= ^since and e.event == "page_view",
-          group_by: fragment("COALESCE(NULLIF(?->>'utm_source', ''), 'direct')", e.attribution),
-          select:
-            {fragment("COALESCE(NULLIF(?->>'utm_source', ''), 'direct')", e.attribution),
-             count(e.id)},
-          order_by: [desc: count(e.id)],
-          limit: 5
-      )
-
-    %{
-      views: views,
-      sessions: sessions,
-      leads: leads,
-      converted_sessions: converted_sessions,
-      sources: sources
-    }
+    Bastion.Landing.Reports.summary(period)
   end
 
   def attributed_lead_count(%Date{} = from, %Date{} = to, campaign_ids \\ []) do
@@ -186,28 +135,29 @@ defmodule Bastion.Landing do
     until_time =
       DateTime.new!(Date.add(to, 1), ~T[00:00:00], "Etc/UTC") |> DateTime.add(-3 * 3600)
 
-    query =
-      from l in Lead,
+    ids = Enum.map(campaign_ids, &to_string/1)
+    period = from l in Lead, where: l.inserted_at >= ^since and l.inserted_at < ^until_time
+
+    paid =
+      from l in period,
         where:
-          l.inserted_at >= ^since and l.inserted_at < ^until_time and
-            (fragment("NULLIF(?->>'yclid', '') IS NOT NULL", l.attribution) or
-               (fragment("?->>'utm_source' = 'yandex'", l.attribution) and
-                  fragment("?->>'utm_medium' IN ('cpc', 'ppc', 'direct')", l.attribution))),
-        select: count(l.id)
+          l.source == "yandex" and
+            fragment("?->>'medium' IN ('cpc', 'ppc', 'direct')", l.snapshot)
 
-    query =
-      if campaign_ids == [],
-        do: query,
-        else:
-          from(l in query,
-            where:
-              fragment("?->>'utm_campaign'", l.attribution) in ^Enum.map(
-                campaign_ids,
-                &to_string/1
-              )
-          )
+    paid =
+      if ids == [],
+        do: paid,
+        else: where(paid, [l], fragment("?->>'campaign'", l.snapshot) in ^ids)
 
-    Repo.one(query)
+    legacy = Repo.all(from l in period, where: is_nil(l.snapshot), select: map(l, [:attribution]))
+
+    Repo.aggregate(paid, :count) +
+      Enum.count(legacy, fn row ->
+        snap = Source.read(row)
+
+        snap["source"] == "yandex" and snap["medium"] in ~w(cpc ppc direct) and
+          (ids == [] or snap["campaign"] in ids)
+      end)
   end
 
   def period_start("today"),
@@ -230,15 +180,6 @@ defmodule Bastion.Landing do
       |> DateTime.new!(~T[00:00:00], "Etc/UTC")
       |> DateTime.add(-3 * 3600)
 
-  def update_lead_status(id, status) when status in ~w(new contacted qualified closed) do
-    case Repo.get(Lead, id) do
-      nil -> {:error, :not_found}
-      lead -> lead |> Lead.changeset(%{"status" => status}) |> Repo.update()
-    end
-  end
-
-  def update_lead_status(_, _), do: {:error, :invalid_status}
-
   defp validate(attrs, required, optional, attribution) do
     allowed = Map.keys(required) ++ Map.keys(optional) ++ attribution ++ ["website"]
 
@@ -260,5 +201,9 @@ defmodule Bastion.Landing do
 
   defp valid?(_, _, _), do: false
   defp blank?(value), do: not is_binary(value) or String.trim(value) == ""
-  defp attribution(attrs), do: Map.take(attrs, @attribution)
+
+  defp attribution(attrs) do
+    raw = Map.take(attrs, @attribution)
+    if raw["entry_path"] == "/", do: raw, else: Map.delete(raw, "entry_path")
+  end
 end

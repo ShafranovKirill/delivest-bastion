@@ -1,6 +1,6 @@
 const SESSION_KEY = 'delivest.landing.session';
 const SESSION_LIFETIME = 30 * 60 * 1000;
-const ATTRIBUTION_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'yclid'];
+const ATTRIBUTION_KEYS = ['dl_ref', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'yclid'];
 const ATTRIBUTION_LIMIT = 300;
 // Keep the request within the backend's byte limits, including Cyrillic and emoji.
 function boundedAttribution(value) {
@@ -41,31 +41,22 @@ export function createSession({ storage, location, referrer = '', now = Date.now
   const attribution = (params = new URL(location.href).searchParams) => {
     const values = Object.fromEntries(ATTRIBUTION_KEYS.map(key => [key, boundedAttribution(params.get(key) || '')]));
     let safeReferrer = '';
-    try { const url = new URL(referrer); safeReferrer = url.origin + url.pathname; } catch { /* no referrer */ }
-    return { ...values, referrer: boundedAttribution(safeReferrer) };
+    try { const url = new URL(referrer); if (['https:', 'http:'].includes(url.protocol) && url.hostname !== new URL(location.href).hostname) safeReferrer = url.origin; } catch { /* no referrer */ }
+    return { ...values, entry_path: '/', referrer: boundedAttribution(safeReferrer) };
   };
   return () => {
     const time = now();
     const previous = get();
     const valid = previous && typeof previous.id === 'string' && previous.attribution && typeof previous.touched === 'number'
       && time >= previous.touched && time - previous.touched < SESSION_LIFETIME;
-    let incoming;
-    let newReferral = false;
-    if (!memory && valid) {
-      const params = new URL(location.href).searchParams;
-      const source = params.get('utm_source') || '';
-      const campaign = params.get('utm_campaign') || '';
-      if (params.get('utm_medium') === 'referral'
-        && (params.get('utm_content') === 'delivest_sidebar' || params.get('utm_content') === 'delivest_footer')
-        && source && campaign) {
-        incoming = attribution(params);
-        newReferral = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content']
-          .some(key => incoming[key] !== previous.attribution[key]);
-      }
-    }
-    const current = valid && !newReferral ? { ...previous, touched: time } : { id: uuid(), touched: time, attribution: incoming || attribution() };
+    const incoming = attribution();
+    const changed = !memory && valid && ATTRIBUTION_KEYS.some(key => incoming[key])
+      && ATTRIBUTION_KEYS.some(key => incoming[key] !== (previous.attribution[key] || ''));
+    const current = valid && !changed ? { ...previous, touched: time }
+      : { id: uuid(), touched: time, attribution: incoming };
+    current.first ||= previous?.first || previous?.id || current.id;
     put(current);
-    return { session_id: current.id, ...current.attribution };
+    return { session_id: current.id, first_session_id: current.first, ...current.attribution };
   };
 }
 

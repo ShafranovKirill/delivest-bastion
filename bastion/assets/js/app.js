@@ -30,18 +30,22 @@ import {installShell} from "./shell"
 import {FranchiseDraft, installFranchiseDraftRecovery} from "./franchise_draft"
 import {ShadcnToast} from "./toast"
 import {LandingSettings} from "./landing_settings"
+import {DraftForm} from "./draft_form"
 import {InfrastructureDialog} from "./node_wizard"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, PushToggle, FranchiseDraft, LandingSettings, InfrastructureDialog, ShadcnToast},
+  hooks: {...colocatedHooks, PushToggle, DraftForm, FranchiseDraft, LandingSettings, InfrastructureDialog, ShadcnToast},
 })
 
 // Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#64748b"}, shadowColor: "rgba(0, 0, 0, .3)"})
-window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
+function syncProgressTheme() {
+  const styles = getComputedStyle(document.documentElement)
+  topbar.config({barColors: {0: styles.getPropertyValue("--staff-focus")}, shadowColor: styles.getPropertyValue("--staff-overlay")})
+}
+window.addEventListener("phx:page-loading-start", () => { syncProgressTheme(); topbar.show(300) })
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
 // connect if there are any LiveViews on the page
@@ -94,3 +98,13 @@ if (process.env.NODE_ENV === "development") {
   })
 }
 
+
+window.addEventListener("bastion:copy-link", async ({target}) => {
+  try {
+    await navigator.clipboard.writeText(target.dataset.url)
+    target.textContent = "Скопировано"
+    setTimeout(() => { target.textContent = "Копировать" }, 1800)
+  } catch {
+    window.prompt("Скопируйте ссылку", target.dataset.url)
+  }
+})

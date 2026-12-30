@@ -19,11 +19,12 @@ defmodule BastionWeb.Shell do
     },
     %{
       id: :servers,
-      label: "Серверы",
+      label: "Ноды",
       path: "/nodes",
       icon: "server",
       pages: [:servers]
     },
+    %{id: :monitoring, label: "Мониторинг", path: "/monitoring", icon: "monitor"},
     %{id: :domains, label: "Домены", path: "/domains", icon: "globe"},
     %{
       id: :operations,
@@ -32,6 +33,7 @@ defmodule BastionWeb.Shell do
       icon: "clipboard-list"
     },
     %{id: :landing, label: "Лендинг", path: "/landing", icon: "megaphone"},
+    %{id: :leads, label: "Заявки", path: "/leads", icon: "folder-open"},
     %{id: :settings, label: "Настройки", path: "/settings/s3", icon: "settings"}
   ]
 
@@ -49,10 +51,12 @@ defmodule BastionWeb.Shell do
 
   defp segment_section(""), do: "/"
   defp segment_section("instances"), do: "/instances"
+  defp segment_section("monitoring"), do: "/monitoring"
   defp segment_section("nodes"), do: "/nodes"
   defp segment_section("domains"), do: "/domains"
   defp segment_section("operations"), do: "/operations"
   defp segment_section("landing"), do: "/landing"
+  defp segment_section("leads"), do: "/leads"
   defp segment_section("settings"), do: "/settings/s3"
   defp segment_section(_), do: "/"
 
@@ -61,19 +65,39 @@ defmodule BastionWeb.Shell do
   attr :title, :string, required: true
   attr :admin, :string, default: nil
   attr :current_path, :string, default: "/"
-  attr :breadcrumbs, :list, default: []
+  attr :group_title, :string, default: nil
+  slot :compact_actions
+
+  slot :back_link do
+    attr :patch, :boolean
+    attr :to, :string, required: true
+    attr :label, :string, required: true
+  end
+
+  slot :title_content
+  slot :action
+  slot :navigation
   attr :section_path, :string, default: nil
   slot :inner_block, required: true
 
   def shell(assigns) do
     section = section(assigns.current_path)
 
-    breadcrumbs =
-      for item <- @nav, assigns.current_path != section and item.path == section do
-        %{item | path: assigns.section_path || item.path}
+    parent = Enum.find(@nav, &(&1.path == section))
+
+    back =
+      case assigns.back_link do
+        [link | _] ->
+          link
+
+        [] when section != assigns.current_path ->
+          %{to: assigns.section_path || section, label: parent.label}
+
+        [] ->
+          nil
       end
 
-    assigns = assign(assigns, nav: @nav, breadcrumbs: breadcrumbs ++ assigns.breadcrumbs)
+    assigns = assign(assigns, nav: @nav, back: back)
 
     ~H"""
     <div class="foundation-shell min-h-screen bg-base-200 text-base-content">
@@ -111,19 +135,29 @@ defmodule BastionWeb.Shell do
           class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain px-2 py-3 [scrollbar-width:thin]"
         >
           <div id="nav-section-main" class="flex flex-col gap-1 pb-3">
-            <.link
-              :for={item <- @nav}
-              id={"sidebar-nav-#{item.id}"}
-              navigate={item.path}
-              title={item.label}
-              aria-current={section(@current_path) == item.path && "page"}
-              class={[
-                "staff-sidebar-nav-link flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-md px-2 py-1.5 text-sm font-medium text-base-content/70 hover:bg-base-200/70 hover:text-base-content"
-              ]}
-            >
-              <.icon name={item.icon} class="size-5 shrink-0" />
-              <span class="staff-sidebar-label min-w-0 flex-1 truncate">{item.label}</span>
-            </.link>
+            <div :for={item <- @nav}>
+              <.link
+                id={"sidebar-nav-#{item.id}"}
+                navigate={item.path}
+                title={item.label}
+                aria-current={
+                  section(@current_path) == item.path &&
+                    if(@navigation == [], do: "page", else: "location")
+                }
+                class={[
+                  "staff-sidebar-nav-link flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-md px-2 py-1.5 text-sm font-medium hover:bg-base-200/70 hover:text-base-content"
+                ]}
+              >
+                <.icon name={item.icon} class="size-4 shrink-0" />
+                <span class="staff-sidebar-label min-w-0 flex-1 truncate">{item.label}</span>
+              </.link>
+              <div
+                :if={@navigation != [] and item.path == section(@current_path)}
+                class="staff-group-links"
+              >
+                {render_slot(@navigation, :sidebar)}
+              </div>
+            </div>
           </div>
         </nav>
 
@@ -134,7 +168,7 @@ defmodule BastionWeb.Shell do
 
       <div
         id="staff-sidebar-overlay"
-        class="staff-sidebar-overlay fixed inset-0 z-40 bg-black/30"
+        class="staff-sidebar-overlay fixed inset-0 z-40 "
         data-sidebar-dismiss
         aria-hidden="true"
       >
@@ -161,32 +195,45 @@ defmodule BastionWeb.Shell do
             >
               <.icon name="panel-left" class="size-4" />
             </button>
+            {render_slot(@compact_actions)}
           </div>
-          <nav
-            aria-label="Хлебные крошки"
-            class="flex min-w-0 flex-1 items-center gap-2"
-            data-slot="breadcrumb"
+          <.link
+            :if={@back}
+            id="staff-header-back"
+            navigate={!@back[:patch] && @back.to}
+            patch={@back[:patch] && @back.to}
+            class="bs-icon-button"
+            aria-label={"Назад — #{@back.label}"}
+            title={@back.label}
           >
-            <div :for={crumb <- @breadcrumbs} class="flex min-w-0 items-center gap-2">
-              <.link navigate={crumb.path} class="bs-crumb truncate text-sm">{crumb.label}</.link>
-              <.icon name="chevron-right" class="bs-crumb size-3 shrink-0" />
-            </div>
-            <h1 class="min-w-0 truncate text-sm font-semibold" aria-current="page">{@title}</h1>
-          </nav>
+            <.icon name="arrow-left" />
+            <span class="sr-only">{@back.label}</span>
+          </.link>
+          <h1 id="staff-header-page-title" class="min-w-0 flex-1 truncate">
+            <span :if={@group_title && @navigation != []} class="staff-title-group">{@group_title}</span>
+            <span class="staff-title-page">{if @title_content == [],
+              do: @title,
+              else: render_slot(@title_content)}</span>
+          </h1>
           <button
             :if={@admin}
             id="command-trigger"
             type="button"
-            class="bs-command-trigger"
+            class="bs-icon-button"
             data-open-dialog="bastion-command"
             aria-label="Поиск по Бастиону"
+            title="Поиск (Ctrl K)"
             aria-haspopup="dialog"
           >
-            <.icon name="search" class="size-4" />
-            <span class="hidden sm:inline">Поиск</span>
-            <kbd class="hidden sm:inline">Ctrl K</kbd>
+            <.icon name="search" />
           </button>
+          <div :if={@action != []} id="staff-header-page-actions" class="flex items-center gap-2">
+            {render_slot(@action)}
+          </div>
         </header>
+        <div :if={@navigation != []} id="staff-header-navigation">
+          {render_slot(@navigation, :header)}
+        </div>
 
         <main class="min-w-0 flex-1 p-4 sm:p-6">
           <div class="w-full space-y-4">

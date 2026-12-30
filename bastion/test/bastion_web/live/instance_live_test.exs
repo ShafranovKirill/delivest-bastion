@@ -652,10 +652,10 @@ defmodule BastionWeb.InstanceLiveTest do
     refute has_element?(lv, "#instance-start")
     refute has_element?(lv, "#instance-restart")
 
-    assert has_element?(lv, "#instance-update")
+    assert has_element?(lv, "#instance-update[data-action-confirm]")
     render_submit(lv, "install_release", %{"release" => %{"version" => "9.9.9"}})
     assert_receive {:agent_got, "update", %{"release" => ^manifest}}
-    assert_patch(lv, ~p"/instances/#{instance.id}?tab=logs")
+    assert_patch(lv, ~p"/instances/#{instance.id}/logs")
     assert has_element?(lv, "[id^=command-]", "Обновление")
 
     [command] = Instances.list_commands(instance.id)
@@ -874,7 +874,7 @@ defmodule BastionWeb.InstanceLiveTest do
     {:ok, _} = Instances.record_heartbeat(instance.id, healthy_status())
     bring_online(instance)
 
-    {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=logs")
+    {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}/logs")
 
     lv |> form("#logs-form", %{"service" => "server", "tail" => "50"}) |> render_submit()
     assert_receive {:agent_got, "logs", %{"service" => "server", "tail" => "50"}}
@@ -960,6 +960,7 @@ defmodule BastionWeb.InstanceLiveTest do
     bring_online(instance)
     {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=backups")
 
+    assert has_element?(lv, "#backup-#{done.id} button[data-action-confirm]", "Восстановить")
     lv |> element("#backup-#{done.id} button", "Восстановить") |> render_click()
     assert_receive {:agent_got, "restore", %{"backup_id" => backup_id}}
     assert backup_id == done.id
@@ -968,6 +969,7 @@ defmodule BastionWeb.InstanceLiveTest do
     Instances.command_finished(instance.id, command.id, true, "restored")
     {:ok, lv, _html} = live(log_in(conn), ~p"/instances/#{instance.id}?tab=backups")
 
+    assert has_element?(lv, "#backup-now[data-action-confirm]")
     lv |> element("#backup-now") |> render_click()
     assert_receive {:agent_got, "backup", %{"upload_url" => _}}
     assert has_element?(lv, "#backup-list .bs-badge", "идёт")
@@ -1241,7 +1243,7 @@ defmodule BastionWeb.InstanceLiveTest do
     refute has_element?(lv, "#tab-errors-panel")
 
     lv |> element("#tab-errors") |> render_click()
-    assert_patch(lv, ~p"/instances/#{instance.id}?#{Map.put(params, :tab, "errors")}")
+    assert_patch(lv, ~p"/instances/#{instance.id}/errors?#{params}")
     assert has_element?(lv, "#tab-errors[aria-current='page']")
     assert has_element?(lv, "#tab-errors-panel")
     refute has_element?(lv, "#client-card")

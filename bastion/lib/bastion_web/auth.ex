@@ -19,8 +19,22 @@ defmodule BastionWeb.Auth do
     if get_session(conn, :admin) do
       conn
     else
+      path = if conn.method == "GET", do: return_path(conn)
+
+      conn =
+        if path,
+          do: put_session(conn, :incident_path, path),
+          else: delete_session(conn, :incident_path)
+
       conn |> redirect(to: ~p"/login") |> halt()
     end
+  end
+
+  defp return_path(%{request_path: "/landing", query_params: %{"tab" => "leads"} = p}),
+    do: BastionWeb.LeadLive.legacy(Map.take(p, ~w(lead period)))
+
+  defp return_path(%{request_path: path}) do
+    if Regex.match?(~r"^/(monitoring/incidents|leads)/[1-9][0-9]{0,18}$", path), do: path
   end
 
   def on_mount(:require_admin, _params, session, socket) do

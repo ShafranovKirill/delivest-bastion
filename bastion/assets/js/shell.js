@@ -317,6 +317,33 @@ function onKeydown(event) {
 export function installShell() {
   window.addEventListener("click", requestActionConfirmation, true)
   window.addEventListener("submit", requestActionConfirmation, true)
+  // Only restore the exact list that opened this card, once, in this tab.
+  let origin
+  let restore
+  document.addEventListener("click", event => {
+    const link = event.target.closest("a[data-phx-link='redirect'], a[data-phx-link='patch'][href^='/leads']")
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (link.id === "staff-header-back" && origin && (location.pathname === origin.card || location.pathname.startsWith(origin.card + "/"))) {
+      link.href = origin.url
+      restore = origin.y
+    } else {
+      restore = null
+    }
+    if (/^\/(instances|nodes|domains|operations|leads|monitoring\/incidents|monitoring\/checks)$/.test(location.pathname)) {
+      const destination = new URL(link.href)
+      const list = location.pathname
+      if (destination.origin === location.origin && (destination.pathname.startsWith(list + "/") || (list === "/monitoring/checks" && /^\/(nodes|instances)\//.test(destination.pathname)))) {
+        origin = {url: location.href, y: window.scrollY, card: destination.pathname.split("/").slice(0, list === "/monitoring/incidents" ? 4 : 3).join("/")}
+      }
+    }
+  }, true)
+  window.addEventListener("phx:page-loading-stop", event => {
+    if (["redirect", "patch"].includes(event.detail?.kind) && restore != null) {
+      const y = restore
+      restore = origin = null
+      requestAnimationFrame(() => window.scrollTo(0, y))
+    }
+  })
   document.addEventListener("click", onClick)
   document.addEventListener("pointerover", warmRegistry)
   document.addEventListener("focusin", warmRegistry)

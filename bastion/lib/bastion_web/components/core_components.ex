@@ -91,36 +91,48 @@ defmodule BastionWeb.CoreComponents do
 
   ## Examples
 
-      <.button>Send!</.button>
+      <.button type="submit">Send!</.button>
       <.button phx-click="go" variant="primary">Send!</.button>
       <.button navigate={~p"/"}>Home</.button>
   """
-  attr :rest, :global, include: ~w(href navigate patch method download name value disabled type)
-  attr :class, :any
-  attr :variant, :string, values: ~w(primary)
+  attr :rest, :global,
+    include: ~w(href navigate patch method download name value autofocus form target rel)
+
+  attr :class, :any, default: nil
+  attr :type, :string, values: ~w(button submit reset), default: "button"
+  attr :disabled, :boolean, default: false
+  attr :busy, :boolean, default: false
+  attr :variant, :string, values: ~w(primary outline danger icon), default: "outline"
   slot :inner_block, required: true
 
-  def button(%{rest: rest} = assigns) do
-    variants = %{"primary" => "bs-button-primary", nil => "bs-button-outline"}
+  def button(assigns) do
+    style =
+      if assigns.variant == "icon",
+        do: "bs-icon-button bs-button-outline",
+        else: "bs-button bs-button-#{assigns.variant}"
+
+    link = Enum.any?([:href, :navigate, :patch], &assigns.rest[&1])
 
     assigns =
-      assign_new(assigns, :class, fn ->
-        ["bs-button", Map.fetch!(variants, assigns[:variant])]
-      end)
+      assign(assigns,
+        styles: [style, assigns.class],
+        link: link,
+        locked: assigns.busy || assigns.disabled
+      )
 
-    if rest[:href] || rest[:navigate] || rest[:patch] do
-      ~H"""
-      <.link class={@class} {@rest}>
-        {render_slot(@inner_block)}
-      </.link>
-      """
-    else
-      ~H"""
-      <button class={@class} {@rest}>
-        {render_slot(@inner_block)}
-      </button>
-      """
-    end
+    ~H"""
+    <.link :if={@link && !@locked} class={@styles} {@rest}>{render_slot(@inner_block)}</.link>
+    <button
+      :if={!@link || @locked}
+      class={@styles}
+      type={@type}
+      disabled={@locked}
+      aria-busy={@busy && "true"}
+      {Map.drop(@rest, [:href,:navigate,:patch,:method,:download,:target,:rel])}
+    >
+      {render_slot(@inner_block)}
+    </button>
+    """
   end
 
   @doc """
@@ -165,6 +177,8 @@ defmodule BastionWeb.CoreComponents do
   """
   attr :id, :any, default: nil
   attr :name, :any
+  attr :hint, :string, default: nil
+  attr :unit, :string, default: nil
   attr :label, :string, default: nil
   attr :value, :any
 
@@ -226,7 +240,7 @@ defmodule BastionWeb.CoreComponents do
           <input
             type="checkbox"
             aria-invalid={@errors != [] && "true"}
-            aria-describedby={error_ids(@id, @errors)}
+            aria-describedby={description_ids(@id, @errors, @hint)}
             id={@id}
             name={@name}
             value="true"
@@ -235,7 +249,9 @@ defmodule BastionWeb.CoreComponents do
             {@rest}
           />{@label}
         </span>
+        <span :if={@unit} class="bs-infra-muted text-sm">{@unit}</span>
       </label>
+      <p :if={@hint} id={@id && "#{@id}-hint"} class="bs-infra-muted text-sm">{@hint}</p>
       <.error :for={{msg, index} <- Enum.with_index(@errors)} id={@id && "#{@id}-error-#{index}"}>
         {msg}
       </.error>
@@ -250,7 +266,7 @@ defmodule BastionWeb.CoreComponents do
         <span :if={@label} class="bs-field-label">{@label}</span>
         <select
           aria-invalid={@errors != [] && "true"}
-          aria-describedby={error_ids(@id, @errors)}
+          aria-describedby={description_ids(@id, @errors, @hint)}
           id={@id}
           name={@name}
           class={[@class || "bs-input bs-select", @errors != [] && (@error_class || "bs-field-error")]}
@@ -260,7 +276,9 @@ defmodule BastionWeb.CoreComponents do
           <option :if={@prompt} value="">{@prompt}</option>
           {Phoenix.HTML.Form.options_for_select(@options, @value)}
         </select>
+        <span :if={@unit} class="bs-infra-muted text-sm">{@unit}</span>
       </label>
+      <p :if={@hint} id={@id && "#{@id}-hint"} class="bs-infra-muted text-sm">{@hint}</p>
       <.error :for={{msg, index} <- Enum.with_index(@errors)} id={@id && "#{@id}-error-#{index}"}>
         {msg}
       </.error>
@@ -275,7 +293,7 @@ defmodule BastionWeb.CoreComponents do
         <span :if={@label} class="bs-field-label">{@label}</span>
         <textarea
           aria-invalid={@errors != [] && "true"}
-          aria-describedby={error_ids(@id, @errors)}
+          aria-describedby={description_ids(@id, @errors, @hint)}
           id={@id}
           name={@name}
           class={[
@@ -284,7 +302,9 @@ defmodule BastionWeb.CoreComponents do
           ]}
           {@rest}
         >{Phoenix.HTML.Form.normalize_value("textarea", @value)}</textarea>
+        <span :if={@unit} class="bs-infra-muted text-sm">{@unit}</span>
       </label>
+      <p :if={@hint} id={@id && "#{@id}-hint"} class="bs-infra-muted text-sm">{@hint}</p>
       <.error :for={{msg, index} <- Enum.with_index(@errors)} id={@id && "#{@id}-error-#{index}"}>
         {msg}
       </.error>
@@ -300,7 +320,7 @@ defmodule BastionWeb.CoreComponents do
         <span :if={@label} class="bs-field-label">{@label}</span>
         <input
           aria-invalid={@errors != [] && "true"}
-          aria-describedby={error_ids(@id, @errors)}
+          aria-describedby={description_ids(@id, @errors, @hint)}
           type={@type}
           name={@name}
           id={@id}
@@ -311,7 +331,9 @@ defmodule BastionWeb.CoreComponents do
           ]}
           {@rest}
         />
+        <span :if={@unit} class="bs-infra-muted text-sm">{@unit}</span>
       </label>
+      <p :if={@hint} id={@id && "#{@id}-hint"} class="bs-infra-muted text-sm">{@hint}</p>
       <.error :for={{msg, index} <- Enum.with_index(@errors)} id={@id && "#{@id}-error-#{index}"}>
         {msg}
       </.error>
@@ -319,11 +341,13 @@ defmodule BastionWeb.CoreComponents do
     """
   end
 
-  defp error_ids(nil, _errors), do: nil
-  defp error_ids(_id, []), do: nil
+  defp description_ids(nil, _, _), do: nil
+  defp description_ids(_, [], nil), do: nil
 
-  defp error_ids(id, errors),
-    do: Enum.map_join(Enum.with_index(errors), " ", fn {_, index} -> "#{id}-error-#{index}" end)
+  defp description_ids(id, errors, hint) do
+    ids = Enum.map(Enum.with_index(errors), fn {_, index} -> "#{id}-error-#{index}" end)
+    Enum.join(if(hint, do: ["#{id}-hint" | ids], else: ids), " ")
+  end
 
   # Helper used by inputs to generate form errors
   defp error(assigns) do
@@ -432,5 +456,152 @@ defmodule BastionWeb.CoreComponents do
   """
   def translate_errors(errors, field) when is_list(errors) do
     for {^field, {msg, opts}} <- errors, do: translate_error({msg, opts})
+  end
+
+  attr :title, :string, required: true
+  attr :for, :string, required: true
+  attr :hint, :string, default: nil
+  slot :inner_block, required: true
+
+  def setting_row(assigns) do
+    ~H"""
+    <div class="bs-setting-row">
+      <div>
+        <label for={@for}>{@title}</label>
+        <p :if={@hint} class="bs-infra-muted">{@hint}</p>
+      </div>
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+
+  slot :panel, required: true do
+    attr :title, :string, required: true
+  end
+
+  def section_tabs(assigns) do
+    ~H"""
+    <div id={@id} class={length(@panel) > 1 && "bs-section-tabs"}>
+      <div :if={length(@panel) > 1} role="group" aria-label="Разделы формы">
+        <.button
+          :for={{panel, index} <- Enum.with_index(@panel)}
+          data-panel={index}
+          aria-controls={"#{@id}-#{index}"}
+          aria-pressed={to_string(index == 0)}
+        >{panel.title}</.button>
+      </div>
+      <div
+        :for={{panel, index} <- Enum.with_index(@panel)}
+        id={"#{@id}-#{index}"}
+        data-form-panel={index}
+        hidden={index != 0}
+        class="space-y-3 min-w-0"
+      >
+        {render_slot(panel)}
+      </div>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :base, :string, required: true
+  attr :result, :map, required: true
+  attr :empty, :string, required: true
+  attr :private_search, :string, default: nil
+  attr :pagination_base, :string, default: nil
+  attr :chronological, :boolean, default: false
+  attr :loading, :boolean, default: false
+  attr :error, :string, default: nil
+  slot :heading, required: true
+  slot :row, required: true
+  slot :filters
+  slot :actions
+
+  def data_table(assigns) do
+    ~H"""
+    <.form
+      for={%{}}
+      id={"#{@id}-filters"}
+      action={if @private_search, do: @base}
+      class="bs-table-tools"
+      phx-change="filter"
+      phx-submit="filter"
+    >
+      <.input
+        type="search"
+        id={"#{@id}-q"}
+        name={if @private_search, do: "contact_search", else: "q"}
+        value={@private_search || @result.q}
+        aria-label={if @private_search, do: "Имя или контакт", else: "Поиск по названию"}
+        placeholder={if @private_search, do: "Имя или контакт", else: "Поиск по названию"}
+        phx-debounce="250"
+      />
+      {render_slot(@filters)}
+      <.input
+        type="select"
+        name="sort"
+        value={@result.sort}
+        aria-label="Сортировка"
+        options={
+          if @chronological,
+            do: [{"Сначала новые", "asc"}, {"Сначала старые", "desc"}],
+            else: [{"По названию А–Я", "asc"}, {"По названию Я–А", "desc"}]
+        }
+      />
+      <.button patch={@base}>Сбросить</.button>
+      {render_slot(@actions)}
+    </.form>
+    <div :if={@loading} role="status" aria-label="Загрузка" class="bs-skeleton"></div>
+    <p :if={@error} role="alert" class="bs-alert bs-danger">{@error}</p>
+    <table :if={!@loading && !@error} id={@id} class="bs-infra-table" data-slot="table">
+      <thead>
+        <tr>{render_slot(@heading)}</tr>
+      </thead>
+      <tbody>{render_slot(@row, @result.items)}</tbody>
+    </table>
+    <p :if={!@loading && !@error && @result.total == 0} class="bs-infra-empty" role="status">
+      {if @result.q == "", do: @empty, else: "Ничего не найдено"}
+    </p>
+    <.pagination
+      :if={!@loading && !@error}
+      id={@id}
+      base={@pagination_base || @base}
+      result={@result}
+    />
+    """
+  end
+
+  def pagination(assigns) do
+    ~H"""
+    <div :if={@result.total > 20} class="bs-table-tools" data-pagination>
+      <span>Всего {@result.total}</span>
+      <.form for={%{}} phx-change="resize" id={"#{@id}-size"}>
+        <.input
+          type="select"
+          aria-label="Строк на странице"
+          name="size"
+          value={@result.size}
+          options={[20, 50, 100]}
+        />
+      </.form>
+      <div :if={@result.pages > 1} class="flex items-center gap-2">
+        <.button
+          variant="icon"
+          aria-label="Предыдущая страница"
+          disabled={@result.page == 1}
+          patch={BastionWeb.Shared.Page.path(@base, @result, @result.page - 1)}
+        >←</.button>
+        {@result.page} / {@result.pages}
+        <.button
+          variant="icon"
+          aria-label="Следующая страница"
+          disabled={@result.page == @result.pages}
+          patch={BastionWeb.Shared.Page.path(@base, @result, @result.page + 1)}
+        >→</.button>
+      </div>
+    </div>
+    """
   end
 end

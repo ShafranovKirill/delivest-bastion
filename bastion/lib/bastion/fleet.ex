@@ -3,10 +3,9 @@ defmodule Bastion.Fleet do
 
   import Ecto.Query
 
-  alias Bastion.{Alerts, Instances, ManagedSnapshots, Nodes, Repo}
-  alias Bastion.Fleet.Incident
+  alias Bastion.{Monitoring, Instances, ManagedSnapshots, Nodes, Repo}
+  alias Bastion.Monitoring.Incident
   alias Bastion.Maintenance
-  alias Bastion.Nodes.Node
   alias Bastion.Snapshots.Snapshot
 
   def node_resources(node, now \\ DateTime.utc_now()) do
@@ -136,149 +135,46 @@ defmodule Bastion.Fleet do
   end
 
   def recent_incidents(limit \\ 10) do
-    Repo.all(from i in Incident, order_by: [desc: i.started_at], preload: :node, limit: ^limit)
+    Repo.all(from i in Incident, order_by: [desc: i.started_at, desc: i.id], limit: ^limit)
   end
-
-  def incident_label("shared_outage"), do: "Общий сбой сайтов"
-  def incident_label("management"), do: "Нет связи с нодой"
-  def incident_label("containers"), do: "Повторяющиеся сбои контейнеров"
 
   def reconcile(now \\ DateTime.utc_now()) do
-    installed =
-      Instances.list_instances()
-      |> Map.new(&{&1.id, &1})
+    installed = Instances.list_instances()
+    placements = Nodes.active_placements()
 
-    by_node = Nodes.active_placements() |> Map.values() |> Enum.group_by(& &1.node_id)
+    for i <- installed,
+        p = placements[i.id],
+        fresh?(p.observed_at, now, 90),
+        !Monitoring.silence(i, now) do
+      tripped = Enum.any?(p.restart_guard, &(&1["state"] == "tripped"))
 
-    Enum.each(Nodes.list_nodes(), fn node ->
-      placements = Map.get(by_node, node.id, [])
-      instances = Enum.flat_map(placements, &List.wrap(installed[&1.instance_id]))
-      incident = incident_for(node, instances, placements, now)
-      reconcile_incident(node, incident, now)
-      site_alerts(instances, incident, now)
-    end)
-
-    backup_alerts(Map.values(installed), now)
-  end
-
-  defp incident_for(node, instances, placements, now) do
-    down =
-      Enum.filter(instances, &(&1.health == "down" and public_state(&1, "site", now) == :down))
-
-    running = Enum.filter(instances, &(&1.desired_state == "running"))
-
-    degraded_ids =
-      for placement <- placements,
-          fresh?(placement.observed_at, now, 90),
-          Enum.any?(placement.restart_guard, &(&1["state"] == "tripped")),
-          do: placement.instance_id
-
-    degraded = Enum.filter(running, &(&1.id in degraded_ids))
-
-    cond do
-      length(down) >= 2 -> {"shared_outage", down}
-      node.last_seen_at && !connected?(node, now) -> {"management", instances}
-      degraded != [] -> {"containers", degraded}
-      true -> nil
-    end
-  end
-
-  defp reconcile_incident(node, incident, now) do
-    result =
       Repo.transaction(fn ->
-        Repo.one!(from n in Node, where: n.id == ^node.id, lock: "FOR UPDATE")
-        open = Repo.one(from i in Incident, where: i.node_id == ^node.id and is_nil(i.ended_at))
-
-        case {open, incident} do
-          {nil, nil} ->
-            :unchanged
-
-          {%Incident{} = previous, nil} ->
-            previous |> Ecto.Changeset.change(ended_at: now) |> Repo.update!()
-            :closed
-
-          {previous, {kind, instances}} ->
-            affected = Map.new(instances, &{&1.id, &1.name})
-
-            if previous do
-              previous |> Ecto.Changeset.change(kind: kind, affected: affected) |> Repo.update!()
-              :unchanged
-            else
-              Repo.insert!(%Incident{
-                node_id: node.id,
-                kind: kind,
-                affected: affected,
-                started_at: now
-              })
-
-              {:opened, kind, affected}
-            end
-        end
-      end)
-
-    if Application.get_env(:bastion, :fleet, [])[:notify] do
-      case result do
-        {:ok, {:opened, kind, affected}} ->
-          names =
-            affected |> Map.values() |> Enum.sort() |> Enum.join(", ") |> String.slice(0, 3000)
-
-          Alerts.send_message(Enum.join([node.name, incident_label(kind), names], "\n"))
-
-        {:ok, :closed} ->
-          Alerts.send_message("#{node.name}\nИнцидент устранён")
-
-        _ ->
-          :ok
-      end
-    end
-  end
-
-  defp site_alerts(instances, incident, now) do
-    if Application.get_env(:bastion, :fleet, [])[:notify] do
-      grouped = match?({"shared_outage", _}, incident)
-
-      Enum.each(instances, fn instance ->
-        state = public_state(instance, "site", now)
-        api = public_state(instance, "api", now)
-
-        cond do
-          grouped or (state in [:ok, :stopped, :maintenance] and api != :down) ->
-            Alerts.notify_once(instance, "managed_site", nil)
-
-          instance.health == "down" and :down in [state, api] ->
-            Alerts.notify_once(
-              instance,
-              "managed_site",
-              "#{instance.name}\nВитрина: #{label(state)} · API: #{label(api)}"
-            )
-
-          true ->
-            :ok
-        end
+        Monitoring.warning(
+          "containers:" <> i.id,
+          i.name,
+          if(tripped, do: "Повторяющиеся сбои контейнеров"),
+          now
+        )
       end)
     end
+
+    backup_alerts(installed, now)
   end
 
   defp backup_alerts(instances, now) do
-    if Application.get_env(:bastion, :fleet, [])[:notify] do
-      managed =
-        Enum.filter(instances, &(&1.transport == "node" and &1.desired_state == "running"))
+    managed = Enum.filter(instances, &(&1.transport == "node" and &1.desired_state == "running"))
+    ids = Enum.map(managed, & &1.id)
+    latest = snapshot_index(ids, false)
+    checked = snapshot_index(ids, true)
 
-      ids = Enum.map(managed, & &1.id)
-      latest = snapshot_index(ids, false)
-      checked = snapshot_index(ids, true)
+    for i <- managed, !Monitoring.silence(i, now) do
+      state = backup_state(latest[i.id], checked[i.id], now)
 
-      Enum.each(managed, fn instance ->
-        state = backup_state(latest[instance.id], checked[instance.id], now)
-
-        if state in [:ok, :stale, :stale_verified] do
-          Alerts.notify_once(
-            instance,
-            "managed_backup",
-            if(state == :ok, do: nil, else: "#{instance.name}\n#{label(state)}")
-          )
-        end
-      end)
+      if state in [:ok, :stale, :stale_verified] do
+        Repo.transaction(fn ->
+          Monitoring.warning("backup:" <> i.id, i.name, if(state != :ok, do: label(state)), now)
+        end)
+      end
     end
   end
 

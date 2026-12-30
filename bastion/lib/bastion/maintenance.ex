@@ -31,6 +31,7 @@ defmodule Bastion.Maintenance do
             scheduled_end_at: until
           })
 
+          Bastion.Checks.Probe.schedule("instance", current.id, until)
           Downtime.track(current, %{level: :maintenance, problems: []}, at)
 
           current
@@ -49,6 +50,8 @@ defmodule Bastion.Maintenance do
       current = lock_instance!(instance.id)
 
       if current.maintenance_until do
+        Bastion.Checks.Probe.schedule("instance", current.id, at)
+
         open_window =
           Window
           |> where([w], w.instance_id == ^current.id and is_nil(w.ended_at))
