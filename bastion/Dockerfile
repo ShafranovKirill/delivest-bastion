@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1.6
+
 # This file is based on these images:
 #
 #   - https://hub.docker.com/r/hexpm/elixir/tags - for the builder image
@@ -51,6 +53,9 @@ RUN mkdir config
 # to be re-compiled.
 COPY config/config.exs config/${MIX_ENV}.exs config/
 RUN mix deps.compile
+
+# Fetch the pinned Tailwind binary through BuildKit to avoid Mix TLS download failures.
+ADD --checksum=sha256:73f0e5459054e5cfaa8ab6f3b940f3fbe0f13cc7fd83bc24e7c655033c203400 --chmod=755 https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.0/tailwindcss-linux-x64 /app/_build/tailwind-linux-x64-4.3.0
 
 COPY assets/package.json assets/package-lock.json assets/
 RUN mix assets.setup
