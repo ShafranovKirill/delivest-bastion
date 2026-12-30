@@ -7,11 +7,11 @@
 
 Актуальные границы этапа: [Афина 00](https://app.notion.com/p/43a31ec95e44817d8ad5d214fc458064). `HANDOFF.md` — датированная передача; факты сверяйте по Git, коду и тестам.
 
-Применяйте нижеследующие Phoenix правила к фактическому `BastionWeb`; команда `mix precommit` и полный E2E относятся к выпуску по отдельной команде «Пуш в Девелоп». Для локальной правки используйте адресные тесты из корня `bastion/`. Локальный тест, ручной review, CI на финальном SHA и план проверки фиксируйте раздельно.
+Применяйте правила Phoenix к BastionWeb. Все тесты Delivest запускать только в GitHub Actions, включая адресные, модульные, интеграционные и E2E. Локально не запускать тесты, `make preflight` и тестовые хуки, в том числе через агентов. В основной сборке использовать параллельные группы CI — 6 для Playwright и 3 для серверных тестов. Если в CI нет нужной проверки, сообщить о пробеле.
 
 ## Project guidelines
 
-- Use targeted Mix tests while changing code; reserve the full `mix precommit` alias for release preparation after “Пуш в Девелоп”, and fix any pending issues then
+- Run Mix tests and precommit only in GitHub Actions.
 - Use the already included and available `:req` (`Req`) library for HTTP requests, **avoid** `:httpoison`, `:tesla`, and `:httpc`. Req is included by default and is the preferred HTTP client for Phoenix apps
 
 ### Phoenix v1.8 guidelines
@@ -464,5 +464,5 @@ And **never** do this:
 - Root Compose owns the shared network; use the `landing` profile for the public site. Rebuild each application independently.
 - Keep public landing API under `/api/landing/`; the public nginx must never proxy Bastion admin pages.
 - Preserve both Git histories and existing deployment volumes; production migration is a separate explicitly authorized operation.
-- Work in the existing main checkout on a `codex/*` branch from current `develop`; preserve others' changes and try `git fetch` before branching. Do not edit `main`/`develop` directly or create another worktree, clone or checkout on your own. Do not push, create PRs, merge or run full preflight/E2E until the user explicitly says “Пуш в Девелоп”. Use targeted checks for local work. No force push. Before release, inventory branches, worktrees, gitlinks and stashes; for submodules commit in their own repository before the parent gitlink. Review final diff and run required local checks after the command; all mandatory CI including E2E must pass on final SHA before merge. Production, destructive actions and external messages require separate explicit authorization. Never record secrets.
+- Work in the existing main checkout on a `codex/*` branch from current `develop`; preserve others' changes and try `git fetch` before branching. Do not edit `main`/`develop` directly or create another worktree, clone or checkout on your own. Do not push, create PRs, or merge until the user explicitly says “Пуш в Девелоп”. Run tests only in GitHub Actions. No force push. Before release, inventory branches, worktrees, gitlinks and stashes; for submodules commit in their own repository before the parent gitlink. Review final diff after the command; all mandatory CI including E2E must pass on final SHA before merge. Production, destructive actions and external messages require separate explicit authorization. Never record secrets.
 - Read root `HANDOFF.md` when resuming; historical landing notes are in `landing/HANDOFF.md`.
