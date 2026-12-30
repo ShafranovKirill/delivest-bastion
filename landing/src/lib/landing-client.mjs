@@ -72,6 +72,23 @@ export function createRequestIdentity(uuid = () => crypto.randomUUID()) {
   };
 }
 
+export function createLeadDraft(session) {
+  let pending;
+  const normalize = fields => ({
+    name: fields.name.trim(), contact: fields.contact.trim(), intent: fields.intent, website: fields.website,
+  });
+  const fingerprint = fields => JSON.stringify(normalize(fields));
+  return {
+    prepare(fields) {
+      const key = fingerprint(fields);
+      if (!pending || pending.key !== key) pending = { key, payload: { ...session(), ...normalize(fields) } };
+      return pending.payload;
+    },
+    unchanged(fields, payload) { return pending?.payload === payload && pending.key === fingerprint(fields); },
+    succeeded(payload) { if (pending?.payload === payload) pending = undefined; },
+  };
+}
+
 export async function submitLead({ payload, identity, fetcher, onSaved = () => {}, timeoutMs = 10000 }) {
   const request_id = identity.forPayload(payload);
   const response = await fetcher('/api/landing/leads', {

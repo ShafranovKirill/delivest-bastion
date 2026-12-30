@@ -107,9 +107,10 @@
 
 <script>
   import { currentSession, trackGoal } from '../lib/landing-browser';
-  import { createRequestIdentity, submitLead } from '../lib/landing-client.mjs';
+  import { createLeadDraft, createRequestIdentity, submitLead } from '../lib/landing-client.mjs';
 
   const requestIdentity = createRequestIdentity();
+  const draft = createLeadDraft(currentSession);
   const dialog = document.getElementById('lead') as HTMLDialogElement;
   const form = dialog.querySelector('form')!;
   const done = dialog.querySelector<HTMLElement>('.done')!;
@@ -155,6 +156,7 @@
 
   form.addEventListener('submit', async e => {
     e.preventDefault();
+    if (submit.disabled) return;
     const data = Object.fromEntries(new FormData(form)) as Record<string, string>;
     if (data.contact.trim().length < 5) {
       contact.setAttribute('aria-invalid', 'true');
@@ -166,10 +168,17 @@
     submit.disabled = true;
     submit.textContent = 'Отправляем…';
     try {
-      const payload = { ...currentSession(), name: data.name.trim(), contact: data.contact.trim(), intent: data.intent, website: data.website };
+      const payload = draft.prepare(data);
       await submitLead({ payload, identity: requestIdentity, fetcher: fetch, onSaved: () => trackGoal('lead_success') });
-      form.hidden = true;
-      done.hidden = false;
+      const current = Object.fromEntries(new FormData(form)) as Record<string, string>;
+      const unchanged = draft.unchanged(current, payload);
+      draft.succeeded(payload);
+      if (unchanged) {
+        form.hidden = true;
+        done.hidden = false;
+      } else {
+        fail('Предыдущая заявка отправлена. Ваши новые правки сохранены в форме.');
+      }
     } catch (cause) {
       if ((cause as { status?: number } | null)?.status === 429) return fail(`Слишком много заявок подряд. Попробуйте позже или напишите в Telegram ${tg}.`);
       fail(`Не получилось отправить. Напишите нам в Telegram ${tg} или позвоните +7 925 535-52-78.`);
