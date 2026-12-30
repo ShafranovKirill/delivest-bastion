@@ -18,7 +18,7 @@ defmodule Bastion.Nodes do
   alias Bastion.Releases.Managed
   alias Bastion.Repo
 
-  @actions ~w(status start stop diagnostics backup backup_database instance_delete instance_update domain_prepare domain_release instance_create instance_cleanup domain_activate domain_rollback)
+  @actions ~w(status start stop diagnostics backup backup_database instance_delete instance_update domain_prepare domain_release instance_create instance_cleanup domain_activate domain_rollback protection_http_apply_v1 protection_http_revoke_v1)
   @unresolved ~w(pending running waiting_external unknown)
   @deliverable ~w(pending running unknown)
 
@@ -245,7 +245,11 @@ defmodule Bastion.Nodes do
   def queue(instance_id, action, requested_by, args \\ %{})
 
   def queue(instance_id, action, requested_by, args) when action in @actions do
-    if valid_args?(action, args) do
+    allowed? =
+      action not in ~w(protection_http_apply_v1 protection_http_revoke_v1) or
+        BastionWeb.Auth.current_admin?(requested_by)
+
+    if allowed? and valid_args?(action, args) do
       case Ecto.UUID.cast(instance_id) do
         {:ok, id} -> do_queue(id, action, requested_by, args, true)
         _ -> {:error, :invalid_target}
@@ -281,6 +285,12 @@ defmodule Bastion.Nodes do
   end
 
   defp valid_args?(action, args) when action in ~w(status start stop diagnostics), do: args == %{}
+
+  defp valid_args?("protection_http_apply_v1", args),
+    do: Bastion.Nodes.Protection.valid_apply_args?(args)
+
+  defp valid_args?("protection_http_revoke_v1", args),
+    do: Bastion.Nodes.Protection.valid_revoke_args?(args)
 
   defp valid_args?(
          "instance_update",
@@ -369,6 +379,35 @@ defmodule Bastion.Nodes do
           ) || Repo.rollback(:placement_not_found)
 
         if instance.transport != "node", do: Repo.rollback(:not_managed)
+
+        if action in ~w(protection_http_apply_v1 protection_http_revoke_v1) do
+          if args["placement_id"] != placement.instance_id,
+            do: Repo.rollback(:placement_mismatch)
+
+          if action == "protection_http_apply_v1" do
+            node = Repo.get!(Node, placement.node_id)
+
+            if get_in(node.metrics || %{}, ["protection", "http", "state"]) != "enforce" or
+                 is_nil(node.sampled_at) or
+                 DateTime.diff(DateTime.utc_now(), node.sampled_at) > 90,
+               do: Repo.rollback(:protection_not_ready)
+
+            if not Bastion.Nodes.Protection.owned_domain?(instance.id, args["target"]),
+              do: Repo.rollback(:domain_not_owned)
+          end
+
+          if action == "protection_http_revoke_v1" do
+            node = Repo.get!(Node, placement.node_id)
+            bans = get_in(node.metrics || %{}, ["protection", "bans"])
+
+            if is_nil(node.sampled_at) or DateTime.diff(DateTime.utc_now(), node.sampled_at) > 90 or
+                 not Enum.any?(List.wrap(bans), fn ban ->
+                   is_map(ban) and ban["id"] == args["ban_id"] and
+                     ban["placement_id"] == placement.instance_id and ban["state"] == "active"
+                 end),
+               do: Repo.rollback(:ban_not_active)
+          end
+        end
 
         if action in ~w(domain_prepare domain_release domain_activate domain_rollback) do
           binding =

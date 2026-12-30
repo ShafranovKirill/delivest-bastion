@@ -84,7 +84,7 @@ defmodule Bastion.Nodes.Heartbeat do
           sample_id: sample_id,
           sampled_at: sampled_at,
           received_at: now,
-          metrics: metrics
+          metrics: Map.delete(metrics, "protection")
         }
         |> Repo.insert(on_conflict: :nothing, conflict_target: [:node_id, :sample_id])
 
