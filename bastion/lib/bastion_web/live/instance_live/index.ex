@@ -21,6 +21,16 @@ defmodule BastionWeb.InstanceLive.Index do
     Versions
   }
 
+  alias BastionWeb.InstanceLive.RolloutPanel
+
+  import BastionWeb.InstanceLive.RolloutPanel,
+    only: [
+      active_managed_rollout?: 1,
+      selected_rollout_targets: 2,
+      rollout_preview_id: 1,
+      update_status: 1
+    ]
+
   alias BastionWeb.Presence
 
   @tick :timer.seconds(15)
@@ -231,11 +241,7 @@ defmodule BastionWeb.InstanceLive.Index do
     do: {:noreply, assign(socket, :managed_rollout_open?, false)}
 
   def handle_event("managed_rollout_change", %{"managed_rollout" => attrs}, socket) do
-    draft = %{
-      "scope" => if(attrs["scope"] == "selected", do: "selected", else: "all"),
-      "instance_ids" => Map.get(attrs, "instance_ids", []),
-      "canary_id" => Map.get(attrs, "canary_id", "")
-    }
+    draft = RolloutPanel.change(attrs)
 
     {:noreply, assign(socket, managed_rollout_draft: draft, managed_rollout_error: nil)}
   end
@@ -246,46 +252,7 @@ defmodule BastionWeb.InstanceLive.Index do
         %{assigns: %{managed_rollout_open?: true}} = socket
       ) do
     socket = load(socket)
-    release = socket.assigns.managed_release
-    targets = selected_rollout_targets(socket.assigns.managed_targets, attrs)
-    target_ids = Enum.map(targets, & &1.id)
-
-    result =
-      cond do
-        active_managed_rollout?(socket.assigns.managed_rollout) ->
-          {:error, :already_running}
-
-        not match?({:ok, _}, release) ->
-          {:error, :release_unavailable}
-
-        attrs["release_preview"] != rollout_preview_id(release) ->
-          {:error, :release_changed}
-
-        attrs["scope"] == "all" and
-            attrs["fleet_preview"] != rollout_preview_id(Enum.sort(target_ids)) ->
-          {:error, :invalid_selection}
-
-        attrs["scope"] == "selected" and
-            Enum.sort(Enum.uniq(List.wrap(Map.get(attrs, "instance_ids", [])))) !=
-              Enum.sort(target_ids) ->
-          {:error, :invalid_selection}
-
-        targets == [] ->
-          {:error, :empty_selection}
-
-        attrs["canary_id"] not in target_ids ->
-          {:error, :invalid_canary}
-
-        true ->
-          {:ok, pinned} = release
-
-          ManagedRollout.start(
-            target_ids,
-            attrs["canary_id"],
-            socket.assigns.current_admin,
-            pinned
-          )
-      end
+    result = RolloutPanel.start(socket.assigns, attrs)
 
     case result do
       {:ok, _} ->
@@ -298,7 +265,7 @@ defmodule BastionWeb.InstanceLive.Index do
       {:error, reason} ->
         {:noreply,
          socket
-         |> assign(managed_rollout_error: rollout_error(reason))
+         |> assign(managed_rollout_error: RolloutPanel.error(reason))
          |> capture_rollout_preview()}
     end
   end
@@ -480,52 +447,8 @@ defmodule BastionWeb.InstanceLive.Index do
     |> stream(:instances, rows, reset: true, dom_id: &"instance-#{&1.instance.id}")
   end
 
-  defp active_managed_rollout?(%{status: status}), do: status in ["running", "paused"]
-  defp active_managed_rollout?(_), do: false
-
-  defp update_status("running"), do: "Выполняется"
-  defp update_status("paused"), do: "Приостановлено"
-  defp update_status("done"), do: "Завершено"
-  defp update_status("pending"), do: "В очереди"
-  defp update_status("ok"), do: "Обновлена"
-  defp update_status("error"), do: "Ошибка"
-  defp update_status(_), do: "Нужна проверка"
-
-  defp selected_rollout_targets(targets, %{"scope" => "all"}), do: targets
-
-  defp selected_rollout_targets(targets, %{"scope" => "selected"} = attrs) do
-    ids = Map.get(attrs, "instance_ids", []) |> List.wrap() |> MapSet.new()
-    Enum.filter(targets, &MapSet.member?(ids, &1.id))
-  end
-
-  defp selected_rollout_targets(_, _), do: []
-
-  defp capture_rollout_preview(socket) do
-    assign(socket,
-      rollout_preview: %{
-        release: socket.assigns.managed_release,
-        targets: socket.assigns.managed_targets
-      }
-    )
-  end
-
-  defp rollout_preview_id(value) do
-    :crypto.hash(:sha256, :erlang.term_to_binary(value)) |> Base.url_encode64(padding: false)
-  end
-
-  defp rollout_error(:already_running), do: "Обновление уже выполняется или приостановлено."
-  defp rollout_error(:release_unavailable), do: "Доступный релиз не найден. Повторите позже."
-
-  defp rollout_error(:release_changed),
-    do: "Доступный релиз изменился. Проверьте новую версию и повторите запуск."
-
-  defp rollout_error(:empty_selection), do: "Нет выбранных франшиз для обновления."
-  defp rollout_error(:invalid_canary), do: "Выберите контрольную франшизу из целей обновления."
-
-  defp rollout_error(:invalid_selection),
-    do: "Состав изменился. Проверьте цели и попробуйте снова."
-
-  defp rollout_error(reason), do: "Не удалось запустить обновление: #{inspect(reason)}"
+  defp capture_rollout_preview(socket),
+    do: assign(socket, rollout_preview: RolloutPanel.preview(socket.assigns))
 
   defp new_create_draft(id) do
     %{
